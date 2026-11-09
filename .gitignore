@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 .agents/memory/global_memory.json
 .agents/memory/memory.json
+.agents/memory/memory.json.bak
 .agents/memory/context.md
 .agents/memory/visualizer.html
 .agents/memory/*.local.json

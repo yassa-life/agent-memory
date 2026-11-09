@@ -86,6 +86,14 @@ Transcript text is not copied into memory or the dashboard. Agent Memory stores 
 
 Use the dashboard's **AI agent** selector to change the active agent context and filter the agent/chat catalog. Every project lists all supported agents, labels them as connected or available, and preserves the selected agent while moving between project dashboards. Project files and Git activity remain project-wide because those records cannot be reliably attributed to one AI agent.
 
+To opt in to local Codex chat discovery for the current project:
+
+```text
+python .agents/memory/memory_manager.py sync-codex-chats
+```
+
+Agent Memory checks the local Codex session index and session headers, then matches sessions using their recorded project working directory. It stores metadata plus a compact handoff built from the latest completed-turn outcomes. User messages, reasoning, tool logs, and raw transcript bodies are not copied. Common secret patterns are redacted, handoffs are size-capped, and only the three newest handoffs enter `context.md` to control token use. The dashboard keeps the full compact handoff collapsed until requested. The detected Codex home is saved as a local memory setting so later scans refresh the count and handoffs. Use `--codex-home D:\path\to\.codex` when the data directory is customized. Local Codex storage is an implementation detail rather than a documented stable OpenAI interface, so the path remains configurable.
+
 ## Install into a project
 
 From this repository:
@@ -102,6 +110,12 @@ Create or refresh memory:
 
 ```text
 python .agents/memory/memory_manager.py scan --name "My Project" --description "What this project does"
+```
+
+Scans are incremental after the first run: unchanged files reuse their content signatures and relationship edges. Force a complete rehash and graph rebuild when troubleshooting:
+
+```text
+python .agents/memory/memory_manager.py scan --full
 ```
 
 Load compact context:
@@ -130,14 +144,18 @@ View status or run the dashboard:
 
 ```text
 python .agents/memory/memory_manager.py status
+python .agents/memory/memory_manager.py doctor
+python .agents/memory/memory_manager.py doctor --repair
 python .agents/memory/memory_manager.py serve
 ```
+
+`doctor` reports incompatible schemas, missing memory structure, invalid graph edges, and unavailable tracked project or chat-source paths. `--repair` only fixes recoverable structure problems and writes `memory.json.bak` before changing the store.
 
 Open `http://localhost:28492` after starting the server. It binds only to the local computer. The generated dashboard also works directly from `.agents/memory/visualizer.html`.
 
 ## Generated memory
 
-- `.agents/memory/memory.json` — schema v3 data store with nodes, edges, history, agents, projects, chats, tasks, decisions, and notes.
+- `.agents/memory/memory.json` — schema v4 data store with nodes, edges, incremental scan metadata, history, agents, projects, chats, tasks, decisions, and notes.
 - `.agents/memory/context.md` — compact agent-first context.
 - `.agents/memory/visualizer.html` — self-contained visual dashboard.
 

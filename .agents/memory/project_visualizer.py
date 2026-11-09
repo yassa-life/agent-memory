@@ -227,6 +227,9 @@ code {{ font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; over
 .catalog-item.is-active {{ border-left: 3px solid var(--cobalt); padding-left: 10px; }}
 .catalog-title {{ font-weight: 650; overflow-wrap: anywhere; }}
 .catalog-meta {{ color: var(--muted); font-size: 12px; margin-top: 3px; overflow-wrap: anywhere; }}
+.chat-handoff {{ margin-top: 8px; color: #3f4d56; font-size: 12px; line-height: 1.5; }}
+.chat-handoff summary {{ color: var(--cobalt); cursor: pointer; }}
+.chat-handoff[open] summary {{ margin-bottom: 6px; }}
 .history-filters {{ display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }}
 .history-filter {{ display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }}
 .history-filter input, .history-filter select {{ border: 1px solid var(--rule); background: var(--surface); color: var(--ink); padding: 7px 9px; }}
@@ -430,7 +433,7 @@ code {{ font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; over
     </main>
   </div>
 
-  <footer class="footer"><span><strong>Agent Memory</strong> / local-first relationship context for any AI agent</span><span>File contents and transcript text are never embedded in this dashboard.</span></footer>
+  <footer class="footer"><span><strong>Agent Memory</strong> / local-first relationship context for any AI agent</span><span>Raw transcripts are not embedded. Explicitly enabled sources may contribute compact, redacted handoffs.</span></footer>
 </div>
 <script>
 let memory = {payload};
@@ -447,6 +450,11 @@ const formatDate = value => {{
   if (!value) return 'This project has not been scanned yet.';
   const date = new Date(value);
   return Number.isNaN(date.valueOf()) ? `Last scanned ${{value}}` : `Last scanned ${{new Intl.DateTimeFormat(undefined, {{dateStyle:'medium', timeStyle:'short'}}).format(date)}}`;
+}};
+const renderChatItem = chat => {{
+  const handoff = String(chat.handoff || '');
+  const details = handoff ? `<details class="chat-handoff"><summary>Read handoff</summary>${{escapeHtml(handoff)}}</details>` : `<div class="chat-handoff">${{escapeHtml(chat.summary || 'Metadata only')}}</div>`;
+  return `<li class="catalog-item"><div class="catalog-title">${{escapeHtml(chat.title)}}</div><div class="catalog-meta">${{escapeHtml(chat.agent)}} / ${{escapeHtml(chat.updated_at || chat.created_at || '')}}</div>${{details}}</li>`;
 }};
 
 let project = memory.project || {{}};
@@ -622,7 +630,7 @@ let activeAgentKey = new URLSearchParams(window.location.search).get('agent') ||
 let projects = memory.projects || [];
 byId('projectList').innerHTML = projects.length ? projects.map(item => `<li class="catalog-item"><div class="catalog-title">${{escapeHtml(item.name)}}</div><div class="catalog-meta">${{Number(item.file_count || 0)}} files / ${{Number(item.edge_count || 0)}} links<br>${{escapeHtml(item.path)}}</div></li>`).join('') : '<li class="catalog-meta">No projects tracked yet.</li>';
 let chats = memory.chats || [];
-byId('chatList').innerHTML = chats.length ? chats.slice().reverse().map(chat => `<li class="catalog-item"><div class="catalog-title">${{escapeHtml(chat.title)}}</div><div class="catalog-meta">${{escapeHtml(chat.agent)}} / ${{escapeHtml(chat.summary)}}</div></li>`).join('') : '<li class="catalog-meta">No chat metadata imported. Transcripts are never collected automatically.</li>';
+byId('chatList').innerHTML = chats.length ? chats.map(renderChatItem).join('') : '<li class="catalog-meta">No chat metadata imported. Transcripts are never collected automatically.</li>';
 
 let history = memory.history || [];
 let gitInfo = memory.git || {{is_repository:false, branch:'', remotes:[], commits:[], pushes:[]}};
@@ -713,7 +721,7 @@ function renderAgentContext(updateUrl = false) {{
     byId('agentContext').innerHTML = `<strong>All AI agents</strong><span>${{connected}} connected / ${{agentCatalog.length}} available / ${{chats.length}} tracked chats</span>`;
   }}
   byId('agentList').innerHTML = visibleAgents.length ? visibleAgents.map(item => `<li class="catalog-item${{agent ? ' is-active' : ''}}"><div class="catalog-title">${{escapeHtml(item.name)}}</div><div class="catalog-meta">${{item.connected ? 'Connected' : 'Available'}} / ${{escapeHtml(item.instruction_file || 'No instruction file')}}</div></li>`).join('') : '<li class="catalog-meta">No AI agents are available.</li>';
-  byId('chatList').innerHTML = visibleChats.length ? visibleChats.slice().reverse().map(chat => `<li class="catalog-item"><div class="catalog-title">${{escapeHtml(chat.title)}}</div><div class="catalog-meta">${{escapeHtml(chat.agent)}} / ${{escapeHtml(chat.summary)}}</div></li>`).join('') : `<li class="catalog-meta">${{agent ? `No chats tracked for ${{escapeHtml(agent.name)}}.` : 'No chat metadata imported. Transcripts are never collected automatically.'}}</li>`;
+  byId('chatList').innerHTML = visibleChats.length ? visibleChats.map(renderChatItem).join('') : `<li class="catalog-meta">${{agent ? `No chats tracked for ${{escapeHtml(agent.name)}}.` : 'No chat metadata imported. Transcripts are never collected automatically.'}}</li>`;
 }}
 
 function applyMemory(nextMemory) {{

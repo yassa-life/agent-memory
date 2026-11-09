@@ -92,7 +92,15 @@ def content_signature(path: Path, full_hash_limit: int = 2_000_000) -> str:
     return digest.hexdigest()[:16]
 
 
-def scan_file_records(root: Path, patterns: Iterable[str], ignored_fn, max_files: int) -> tuple[list[dict[str, Any]], bool]:
+def scan_file_records(
+    root: Path,
+    patterns: Iterable[str],
+    ignored_fn,
+    max_files: int,
+    previous_files: Iterable[dict[str, Any]] | None = None,
+    full_scan: bool = False,
+) -> tuple[list[dict[str, Any]], bool]:
+    previous = {str(item.get("path")): item for item in (previous_files or []) if isinstance(item, dict)}
     files: list[dict[str, Any]] = []
     for current, dirnames, filenames in os.walk(root):
         current_path = Path(current)
@@ -106,6 +114,13 @@ def scan_file_records(root: Path, patterns: Iterable[str], ignored_fn, max_files
             try:
                 stat = path.stat()
                 suffix = path.suffix.lower()
+                cached = previous.get(relative, {})
+                can_reuse = (
+                    not full_scan
+                    and cached.get("signature")
+                    and cached.get("size_bytes") == stat.st_size
+                    and cached.get("modified_ns") == stat.st_mtime_ns
+                )
                 files.append({
                     "path": relative,
                     "name": filename,
@@ -114,7 +129,9 @@ def scan_file_records(root: Path, patterns: Iterable[str], ignored_fn, max_files
                     "module": relative.split("/", 1)[0] if "/" in relative else "root",
                     "size_bytes": stat.st_size,
                     "modified": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(timespec="seconds"),
-                    "signature": content_signature(path),
+                    "modified_ns": stat.st_mtime_ns,
+                    "signature": cached["signature"] if can_reuse else content_signature(path),
+                    "signature_reused": bool(can_reuse),
                 })
             except OSError:
                 continue
@@ -162,16 +179,48 @@ def _candidate_paths(source: str, reference: str) -> list[str]:
     return list(dict.fromkeys(results))
 
 
-def build_graph(root: Path, files: list[dict[str, Any]], max_read_bytes: int = 1_000_000) -> dict[str, Any]:
+def build_graph(
+    root: Path,
+    files: list[dict[str, Any]],
+    max_read_bytes: int = 1_000_000,
+    previous_graph: dict[str, Any] | None = None,
+    previous_files: Iterable[dict[str, Any]] | None = None,
+    full_scan: bool = False,
+) -> dict[str, Any]:
     known = {item["path"] for item in files}
+    previous_by_path = {str(item.get("path")): item for item in (previous_files or []) if isinstance(item, dict)}
+    previous_nodes = {str(item.get("id")) for item in (previous_graph or {}).get("nodes", []) if isinstance(item, dict)}
+    reuse_allowed = not full_scan and known == previous_nodes
+    reusable_sources = {
+        item["path"] for item in files
+        if reuse_allowed
+        and item["path"] in previous_by_path
+        and previous_by_path[item["path"]].get("signature") == item.get("signature")
+    }
     basename_index: dict[str, list[str]] = {}
     for path in known:
         basename_index.setdefault(PurePosixPath(path).name, []).append(path)
     edges: list[dict[str, str]] = []
     seen: set[tuple[str, str, str]] = set()
     connection_counts = {path: 0 for path in known}
+    if reusable_sources:
+        for edge in (previous_graph or {}).get("edges", []):
+            if not isinstance(edge, dict):
+                continue
+            source, target, kind = str(edge.get("source", "")), str(edge.get("target", "")), str(edge.get("kind", ""))
+            if source not in reusable_sources or target not in known or not kind:
+                continue
+            key = (source, target, kind)
+            if key in seen:
+                continue
+            seen.add(key)
+            edges.append({"source": source, "target": target, "kind": kind})
+            connection_counts[source] += 1
+            connection_counts[target] += 1
     for item in files:
         source = item["path"]
+        if source in reusable_sources:
+            continue
         family = _family(item["extension"])
         if not family or item["size_bytes"] > max_read_bytes:
             continue
@@ -210,6 +259,7 @@ def build_graph(root: Path, files: list[dict[str, Any]], max_read_bytes: int = 1
             "node_count": len(nodes), "edge_count": len(edges),
             "connected_files": sum(1 for count in connection_counts.values() if count),
             "isolated_files": sum(1 for count in connection_counts.values() if not count),
+            "reused_sources": len(reusable_sources),
         },
     }
 

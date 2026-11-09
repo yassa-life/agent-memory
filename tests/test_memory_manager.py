@@ -82,11 +82,46 @@ class ProjectMemoryTests(unittest.TestCase):
         (self.root / "src" / "utils.py").write_text("VALUE = 1\n", encoding="utf-8")
         (self.root / "src" / "main.py").write_text("from . import utils\nprint(utils.VALUE)\n", encoding="utf-8")
         data = memory_manager.scan(self.root)
-        self.assertEqual(data["schema_version"], 3)
+        self.assertEqual(data["schema_version"], 4)
         self.assertGreaterEqual(data["graph"]["summary"]["edge_count"], 1)
         related = memory_manager.related_files(data["graph"], "src/main.py")
         self.assertTrue(related["found"])
         self.assertIn("src/utils.py", {node["path"] for node in related["related_nodes"]})
+
+    def test_incremental_scan_reuses_signatures_and_graph_sources(self):
+        (self.root / "src" / "utils.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (self.root / "src" / "main.py").write_text("from . import utils\n", encoding="utf-8")
+        first = memory_manager.scan(self.root)
+        second = memory_manager.scan(self.root)
+        self.assertEqual(second["summary"]["scan_mode"], "incremental")
+        self.assertEqual(second["summary"]["reused_file_signatures"], second["summary"]["file_count"])
+        self.assertEqual(second["summary"]["reused_graph_sources"], second["summary"]["file_count"])
+        self.assertEqual(second["graph"]["edges"], first["graph"]["edges"])
+        (self.root / "src" / "main.py").write_text("print('no import')\n", encoding="utf-8")
+        changed = memory_manager.scan(self.root)
+        self.assertEqual(changed["graph"]["summary"]["edge_count"], 0)
+        full = memory_manager.scan(self.root, full_scan=True)
+        self.assertEqual(full["summary"]["scan_mode"], "full")
+        self.assertEqual(full["summary"]["reused_file_signatures"], 0)
+        self.assertEqual(full["summary"]["reused_graph_sources"], 0)
+
+    def test_doctor_migrates_recoverable_schema_with_backup(self):
+        data = memory_manager.scan(self.root)
+        data["schema_version"] = 3
+        data.pop("chat_sources")
+        data.pop("agent_catalog")
+        store = self.root / ".agents/memory/memory.json"
+        store.write_text(json.dumps(data), encoding="utf-8")
+        report = memory_manager.doctor(self.root)
+        self.assertFalse(report["ok"])
+        self.assertIn("upgrade schema 3 to 4", report["issues"])
+        repaired = memory_manager.doctor(self.root, repair=True)
+        self.assertTrue(repaired["ok"])
+        self.assertTrue((self.root / ".agents/memory/memory.json.bak").exists())
+        migrated = memory_manager.load_memory(self.root)
+        self.assertEqual(migrated["schema_version"], 4)
+        self.assertIn("chat_sources", migrated)
+        self.assertEqual(len(migrated["agent_catalog"]), 8)
 
     def test_records_dated_change_history(self):
         memory_manager.scan(self.root)
@@ -110,6 +145,39 @@ class ProjectMemoryTests(unittest.TestCase):
         stored = memory_manager.load_memory(self.root)
         self.assertEqual(stored["chats"][0]["summary"], "Selected the service boundary")
         self.assertNotIn("hello", str(stored["chats"][0]))
+
+    def test_discovers_codex_chat_metadata_by_project_path(self):
+        memory_manager.scan(self.root)
+        codex_home = self.root / "codex-home"
+        session_dir = codex_home / "sessions" / "2026" / "11" / "08"
+        session_dir.mkdir(parents=True)
+        session_id = "test-session-123"
+        (codex_home / "session_index.jsonl").write_text(json.dumps({
+            "id": session_id, "thread_name": "Improve sample project", "updated_at": "2026-11-08T10:00:00Z",
+        }) + "\n", encoding="utf-8")
+        session_file = session_dir / f"rollout-{session_id}.jsonl"
+        session_file.write_text("\n".join([
+            json.dumps({"timestamp": "2026-11-08T09:00:00Z", "type": "session_meta", "payload": {"id": session_id, "cwd": str(self.root), "timestamp": "2026-11-08T09:00:00Z"}}),
+            json.dumps({"type": "response_item", "payload": {"role": "user", "content": "private transcript text"}}),
+            json.dumps({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "Implemented the parser and passed tests. api_key=supersecret"}}),
+        ]) + "\n", encoding="utf-8")
+        records = memory_manager.sync_codex_chats(self.root, codex_home)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["title"], "Improve sample project")
+        stored = memory_manager.load_memory(self.root)
+        self.assertEqual(stored["chats"][0]["agent"], "Codex")
+        self.assertFalse(stored["chats"][0]["transcript_stored"])
+        self.assertIn("Implemented the parser", stored["chats"][0]["handoff"])
+        self.assertIn("[redacted]", stored["chats"][0]["handoff"])
+        self.assertNotIn("supersecret", json.dumps(stored["chats"]))
+        self.assertNotIn("private transcript text", json.dumps(stored["chats"]))
+        context = (self.root / ".agents/memory/context.md").read_text(encoding="utf-8")
+        self.assertIn("Recent Chat Handoffs", context)
+        self.assertIn("Implemented the parser", context)
+        dashboard = (self.root / ".agents/memory/visualizer.html").read_text(encoding="utf-8")
+        self.assertIn("Read handoff", dashboard)
+        refreshed = memory_manager.scan(self.root)
+        self.assertEqual(len([chat for chat in refreshed["chats"] if chat["agent"] == "Codex"]), 1)
 
     def test_tracks_another_project_from_its_memory(self):
         memory_manager.scan(self.root, display_name="Primary")
