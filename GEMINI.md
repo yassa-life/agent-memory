@@ -1,6 +1,6 @@
 # Agent Memory Protocol
 
-At the start of a task, read `.agents/memory/context.md`. Query `python .agents/memory/memory_manager.py related "path/to/file"` to locate connected files without repeatedly scanning the full repository. Verify relevant source before editing because memory is a map, not a substitute for source code.
+At the start of a task, read `.agents/memory/context.md`. Run `python .agents/memory/memory_manager.py recall "topic"` to find relevant files and decisions, and `related "path/to/file"` to see what a file connects to. Verify relevant source before editing because memory is a map, not a substitute for source code.
 
 After meaningful changes, run `python .agents/memory/memory_manager.py scan`.
 

@@ -1,292 +1,219 @@
-"""Build a lightweight, project-local file relationship graph.
+"""Index project files and resolve how they reference each other.
 
-Only import/include/link syntax is inspected. File contents are never stored in
-memory; the result contains paths, metadata, hashes, and resolved relationships.
+File contents are read to find symbol names and references, then discarded. Only
+paths, sizes, hashes, symbol names and references reach the memory store.
 """
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import os
+import posixpath
 import re
+import sys
+import warnings
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Iterable
 
-TEXT_EXTENSIONS = {
-    ".c", ".cc", ".cpp", ".cs", ".css", ".go", ".h", ".hpp", ".html",
-    ".java", ".js", ".jsx", ".json", ".kt", ".kts", ".md", ".mjs",
-    ".php", ".py", ".rb", ".rs", ".scss", ".svelte", ".swift", ".toml",
-    ".ts", ".tsx", ".vue", ".xml", ".yaml", ".yml",
-}
 LANGUAGES = {
-    ".py": "Python", ".js": "JavaScript", ".jsx": "JavaScript",
-    ".mjs": "JavaScript", ".ts": "TypeScript", ".tsx": "TypeScript",
-    ".java": "Java", ".kt": "Kotlin", ".kts": "Kotlin", ".cs": "C#",
-    ".go": "Go", ".rs": "Rust", ".rb": "Ruby", ".php": "PHP",
-    ".swift": "Swift", ".c": "C", ".h": "C", ".cc": "C++",
-    ".cpp": "C++", ".hpp": "C++", ".html": "HTML", ".css": "CSS",
-    ".scss": "SCSS", ".vue": "Vue", ".svelte": "Svelte", ".md": "Markdown",
+    ".py": "Python", ".js": "JavaScript", ".jsx": "JavaScript", ".mjs": "JavaScript", ".cjs": "JavaScript",
+    ".ts": "TypeScript", ".tsx": "TypeScript", ".java": "Java", ".kt": "Kotlin", ".kts": "Kotlin",
+    ".cs": "C#", ".go": "Go", ".rs": "Rust", ".rb": "Ruby", ".php": "PHP", ".swift": "Swift",
+    ".c": "C", ".h": "C", ".cc": "C++", ".cpp": "C++", ".hpp": "C++", ".html": "HTML", ".xml": "XML",
+    ".css": "CSS", ".scss": "SCSS", ".vue": "Vue", ".svelte": "Svelte", ".md": "Markdown",
     ".json": "JSON", ".yaml": "YAML", ".yml": "YAML", ".toml": "TOML",
 }
-SOURCE_SUFFIXES = ("", ".py", ".js", ".jsx", ".mjs", ".ts", ".tsx", ".json", ".css", ".scss", ".html", ".vue", ".svelte", ".md")
-INDEX_NAMES = ("index.py", "index.js", "index.jsx", "index.ts", "index.tsx", "__init__.py")
-
-PATTERNS: dict[str, list[tuple[str, re.Pattern[str]]]] = {
-    "python": [
-        ("import", re.compile(r"^\s*from\s+\.+\s+import\s+([\w]+)", re.MULTILINE)),
-        ("import", re.compile(r"^\s*from\s+([.\w]+)\s+import\s+", re.MULTILINE)),
-        ("import", re.compile(r"^\s*import\s+([\w.]+)", re.MULTILINE)),
-    ],
-    "javascript": [
-        ("import", re.compile(r"(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?[\"']([^\"']+)[\"']")),
-        ("require", re.compile(r"require\(\s*[\"']([^\"']+)[\"']\s*\)")),
-        ("dynamic-import", re.compile(r"import\(\s*[\"']([^\"']+)[\"']\s*\)")),
-    ],
-    "markup": [
-        ("asset", re.compile(r"(?:src|href)\s*=\s*[\"']([^\"'#?]+)[\"']", re.IGNORECASE)),
-    ],
-    "css": [
-        ("import", re.compile(r"@import\s+(?:url\()?\s*[\"']?([^\"')\s]+)", re.IGNORECASE)),
-        ("asset", re.compile(r"url\(\s*[\"']?([^\"')]+)", re.IGNORECASE)),
-    ],
-    "markdown": [
-        ("link", re.compile(r"!?\[[^\]]*\]\(([^)#?\s]+)")),
-    ],
-    "java": [
-        ("import", re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+);", re.MULTILINE)),
-    ],
-    "c-family": [
-        ("include", re.compile(r"^\s*#include\s*[\"<]([^\">]+)[\">]", re.MULTILINE)),
-    ],
+FAMILIES = {
+    ".py": "python", ".html": "markup", ".xml": "markup", ".css": "css", ".scss": "css", ".md": "markdown",
+    **dict.fromkeys((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".svelte"), "javascript"),
+    **dict.fromkeys((".java", ".kt", ".kts"), "java"),
+    **dict.fromkeys((".c", ".cc", ".cpp", ".h", ".hpp"), "c"),
 }
+# What a reference without an extension may point at, in order of preference.
+SUFFIXES = {
+    "python": (".py", "/__init__.py"),
+    "javascript": tuple(
+        [ext for ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".json", ".css", ".scss")]
+        + [f"/index{ext}" for ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".vue")]
+    ),
+    "java": (".java", ".kt"),
+    "css": (".css", ".scss"),
+}
+REFERENCES = {
+    "python": [("import", re.compile(r"^\s*(?:from|import)\s+([\w.]+)", re.M))],  # only when ast cannot parse it
+    "javascript": [
+        ("import", re.compile(r"\bfrom\s*[\"']([^\"'\n]+)[\"']")),
+        ("import", re.compile(r"\b(?:import|require)\s*\(?\s*[\"']([^\"'\n]+)[\"']")),
+    ],
+    "markup": [("asset", re.compile(r"(?:src|href)\s*=\s*[\"']([^\"'#?\n]+)[\"'#?]", re.I))],
+    "css": [
+        ("import", re.compile(r"@(?:import|use|forward)\s+(?:url\()?\s*[\"']?([^\"')\s;]+)", re.I)),
+        ("asset", re.compile(r"url\(\s*[\"']?([^\"')\n]+)", re.I)),
+    ],
+    "markdown": [("link", re.compile(r"!?\[[^\]\n]*\]\(([^)#?\s]+)"))],
+    "java": [("import", re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+)", re.M))],
+    "c": [("include", re.compile(r"^\s*#include\s*[\"<]([^\">\n]+)[\">]", re.M))],
+}
+QUOTED_PATH = re.compile(r"[\"'`]([\w@./-]*[\w-]\.[A-Za-z][A-Za-z0-9]{0,5})[\"'`]")
+SYMBOLS = re.compile(
+    r"^[ \t]*(?:(?:export|default|public|private|protected|internal|static|final|abstract|async|sealed|open|data|pub(?:\([^)]*\))?)\s+)*"
+    r"(?:class|interface|enum|struct|trait|record|object|function\*?|func|fun|fn|def|module|type)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_$][\w$]*)"
+    r"|^(?:export\s+)?const\s+([A-Z][A-Za-z0-9]*[a-z]\w*|use[A-Z]\w*)\s*[:=]", re.M)
+MAX_READ_BYTES = 1_000_000
+FULL_HASH_BYTES = 2_000_000
+OPAQUE_READ_BYTES = 64_000
+MAX_SYMBOLS = 40
+MAX_REFERENCES = 400
 
 
-def _family(extension: str) -> str | None:
-    if extension == ".py": return "python"
-    if extension in {".js", ".jsx", ".mjs", ".ts", ".tsx", ".vue", ".svelte"}: return "javascript"
-    if extension in {".html", ".xml"}: return "markup"
-    if extension in {".css", ".scss"}: return "css"
-    if extension == ".md": return "markdown"
-    if extension in {".java", ".kt", ".kts"}: return "java"
-    if extension in {".c", ".cc", ".cpp", ".h", ".hpp"}: return "c-family"
-    return None
-
-
-def content_signature(path: Path, full_hash_limit: int = 2_000_000) -> str:
-    digest = hashlib.sha256()
+def _extract_python(text: str) -> tuple[list[str], list[tuple[str, str]]] | None:
     try:
-        stat = path.stat()
-        with path.open("rb") as handle:
-            if stat.st_size <= full_hash_limit:
-                for chunk in iter(lambda: handle.read(131072), b""):
-                    digest.update(chunk)
-            else:
-                digest.update(f"{stat.st_size}:{stat.st_mtime_ns}".encode())
-                digest.update(handle.read(65536))
-                handle.seek(max(0, stat.st_size - 65536))
-                digest.update(handle.read(65536))
-    except OSError:
-        stat = path.stat()
-        digest.update(f"{stat.st_size}:{stat.st_mtime_ns}".encode())
-    return digest.hexdigest()[:16]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    symbols: list[str] = []
+    references: list[tuple[str, str]] = []
+    for node in ast.walk(tree):  # breadth first, so top-level names come first
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if not node.name.startswith("__"):
+                symbols.append(node.name)
+        elif isinstance(node, ast.Import):
+            references += [("import", alias.name.replace(".", "/")) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = "" if not node.level else "./" if node.level == 1 else "../" * (node.level - 1)
+            module = base + (node.module or "").replace(".", "/")
+            references += [("import", module if alias.name == "*" else posixpath.join(module, alias.name)) for alias in node.names]
+    return symbols, references
 
 
-def scan_file_records(
-    root: Path,
-    patterns: Iterable[str],
-    ignored_fn,
-    max_files: int,
-    previous_files: Iterable[dict[str, Any]] | None = None,
-    full_scan: bool = False,
-) -> tuple[list[dict[str, Any]], bool]:
-    previous = {str(item.get("path")): item for item in (previous_files or []) if isinstance(item, dict)}
-    files: list[dict[str, Any]] = []
-    for current, dirnames, filenames in os.walk(root):
-        current_path = Path(current)
-        rel_dir = "" if current_path == root else current_path.relative_to(root).as_posix()
-        dirnames[:] = sorted(d for d in dirnames if not ignored_fn(f"{rel_dir}/{d}".strip("/"), d, patterns))
-        for filename in sorted(filenames):
-            path = current_path / filename
-            relative = path.relative_to(root).as_posix()
-            if ignored_fn(relative, filename, patterns):
-                continue
-            try:
-                stat = path.stat()
-                suffix = path.suffix.lower()
-                cached = previous.get(relative, {})
-                can_reuse = (
-                    not full_scan
-                    and cached.get("signature")
-                    and cached.get("size_bytes") == stat.st_size
-                    and cached.get("modified_ns") == stat.st_mtime_ns
-                )
-                files.append({
-                    "path": relative,
-                    "name": filename,
-                    "extension": suffix,
-                    "language": LANGUAGES.get(suffix, suffix.lstrip(".").upper() or "File"),
-                    "module": relative.split("/", 1)[0] if "/" in relative else "root",
-                    "size_bytes": stat.st_size,
-                    "modified": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(timespec="seconds"),
-                    "modified_ns": stat.st_mtime_ns,
-                    "signature": cached["signature"] if can_reuse else content_signature(path),
-                    "signature_reused": bool(can_reuse),
-                })
-            except OSError:
-                continue
-            if len(files) >= max_files:
-                return files, True
-    return files, False
-
-
-def _candidate_paths(source: str, reference: str) -> list[str]:
-    reference = reference.strip().replace("\\", "/")
-    if not reference or reference.startswith(("http://", "https://", "data:", "mailto:", "#")):
-        return []
-    reference = reference.split("?", 1)[0].split("#", 1)[0]
-    source_parent = PurePosixPath(source).parent
-    candidates: list[PurePosixPath] = []
-    if reference.startswith("/"):
-        base = PurePosixPath(reference.lstrip("/"))
-    elif reference.startswith("."):
-        leading_dots = len(reference) - len(reference.lstrip("."))
-        module_reference = reference.lstrip(".").replace(".", "/")
-        base_parent = source_parent
-        for _ in range(max(0, leading_dots - 1)):
-            base_parent = base_parent.parent
-        base = base_parent / module_reference
+def extract(text: str, extension: str) -> tuple[list[str], list[list[str]]]:
+    """Return the names a file defines and the raw references it makes."""
+    family = FAMILIES.get(extension)
+    parsed = _extract_python(text) if family == "python" else None
+    if parsed:
+        symbols, references = parsed
     else:
-        base = PurePosixPath(reference)
-        candidates.append(source_parent / reference)
-    candidates.append(base)
-    if "." in reference and not reference.startswith(".") and "/" not in reference:
-        candidates.append(PurePosixPath(reference.replace(".", "/")))
-    results: list[str] = []
-    for candidate in candidates:
-        normalized_parts: list[str] = []
-        for part in candidate.parts:
-            if part in {"", "."}: continue
-            if part == "..":
-                if normalized_parts: normalized_parts.pop()
-            else: normalized_parts.append(part)
-        normalized = PurePosixPath(*normalized_parts)
-        if normalized.suffix:
-            results.append(normalized.as_posix())
-        else:
-            results.extend((PurePosixPath(str(normalized) + suffix).as_posix() for suffix in SOURCE_SUFFIXES))
-            results.extend(((normalized / index).as_posix() for index in INDEX_NAMES))
-    return list(dict.fromkeys(results))
+        code = extension in LANGUAGES and family not in {"markup", "css", "markdown"} and extension not in {".json", ".yaml", ".yml", ".toml"}
+        symbols = [first or second for first, second in SYMBOLS.findall(text)] if code else []
+        references = [(kind, match) for kind, pattern in REFERENCES.get(family or "", []) for match in pattern.findall(text)]
+        if family in {"python", "java"}:
+            references = [(kind, ref.replace(".", "/")) for kind, ref in references]
+        if family == "javascript":  # a bare name such as "react" is a package, not a project file
+            references = [(kind, ref) for kind, ref in references if "/" in ref]
+    references += [("path", match) for match in QUOTED_PATH.findall(text)]
+    local = [ref for ref in dict.fromkeys(references) if not re.match(r"(?:[a-z][a-z0-9+.-]*:|//|#)", ref[1], re.I)]
+    return list(dict.fromkeys(symbols))[:MAX_SYMBOLS], [list(ref) for ref in local[:MAX_REFERENCES]]
 
 
-def build_graph(
-    root: Path,
-    files: list[dict[str, Any]],
-    max_read_bytes: int = 1_000_000,
-    previous_graph: dict[str, Any] | None = None,
-    previous_files: Iterable[dict[str, Any]] | None = None,
-    full_scan: bool = False,
-) -> dict[str, Any]:
-    known = {item["path"] for item in files}
-    previous_by_path = {str(item.get("path")): item for item in (previous_files or []) if isinstance(item, dict)}
-    previous_nodes = {str(item.get("id")) for item in (previous_graph or {}).get("nodes", []) if isinstance(item, dict)}
-    reuse_allowed = not full_scan and known == previous_nodes
-    reusable_sources = {
-        item["path"] for item in files
-        if reuse_allowed
-        and item["path"] in previous_by_path
-        and previous_by_path[item["path"]].get("signature") == item.get("signature")
-    }
-    basename_index: dict[str, list[str]] = {}
-    for path in known:
-        basename_index.setdefault(PurePosixPath(path).name, []).append(path)
-    edges: list[dict[str, str]] = []
-    seen: set[tuple[str, str, str]] = set()
-    connection_counts = {path: 0 for path in known}
-    if reusable_sources:
-        for edge in (previous_graph or {}).get("edges", []):
-            if not isinstance(edge, dict):
-                continue
-            source, target, kind = str(edge.get("source", "")), str(edge.get("target", "")), str(edge.get("kind", ""))
-            if source not in reusable_sources or target not in known or not kind:
-                continue
-            key = (source, target, kind)
-            if key in seen:
-                continue
-            seen.add(key)
-            edges.append({"source": source, "target": target, "kind": kind})
-            connection_counts[source] += 1
-            connection_counts[target] += 1
-    for item in files:
-        source = item["path"]
-        if source in reusable_sources:
-            continue
-        family = _family(item["extension"])
-        if not family or item["size_bytes"] > max_read_bytes:
-            continue
+def _read(path: Path, size: int, modified_ns: int) -> tuple[str, bytes | None]:
+    """Return a content signature and, for files small enough to parse, the bytes."""
+    if path.suffix.lower() not in LANGUAGES and size > OPAQUE_READ_BYTES:  # images and archives are never opened
+        return hashlib.sha256(f"{size}:{modified_ns}".encode()).hexdigest()[:16], None
+    if size <= FULL_HASH_BYTES:
+        content = path.read_bytes()
+        return hashlib.sha256(content).hexdigest()[:16], content if size <= MAX_READ_BYTES else None
+    digest = hashlib.sha256(f"{size}:{modified_ns}".encode())
+    with path.open("rb") as handle:
+        digest.update(handle.read(65536))
+        handle.seek(size - 65536)
+        digest.update(handle.read(65536))
+    return digest.hexdigest()[:16], None
+
+
+def scan_files(root: Path, paths: Iterable[str], previous: Iterable[dict[str, Any]] = (), full: bool = False) -> tuple[list[dict[str, Any]], int]:
+    """Index paths, reusing every record whose size and modification time match."""
+    cache = {} if full else {item.get("path"): item for item in previous if isinstance(item, dict) and "refs" in item}
+    files: list[dict[str, Any]] = []
+    reused = 0
+    for relative in paths:
+        path = root / relative
+        extension = path.suffix.lower()
         try:
-            content = (root / source).read_text(encoding="utf-8", errors="ignore")
+            stat = path.stat()
+            cached = cache.get(relative)
+            if cached and cached.get("size_bytes") == stat.st_size and cached.get("modified_ns") == stat.st_mtime_ns:
+                files.append(cached)
+                reused += 1
+                continue
+            signature, content = _read(path, stat.st_size, stat.st_mtime_ns)
         except OSError:
             continue
-        for kind, pattern in PATTERNS[family]:
-            for match in pattern.finditer(content):
-                reference = match.group(1).strip()
-                target = next((candidate for candidate in _candidate_paths(source, reference) if candidate in known), None)
-                if not target:
-                    basename = PurePosixPath(reference.replace("\\", "/")).name
-                    matches = basename_index.get(basename, [])
-                    if len(matches) == 1:
-                        target = matches[0]
-                if not target or target == source:
-                    continue
-                key = (source, target, kind)
-                if key in seen:
-                    continue
-                seen.add(key)
-                edges.append({"source": source, "target": target, "kind": kind})
-                connection_counts[source] += 1
-                connection_counts[target] += 1
-    nodes = [{
-        "id": item["path"], "label": item["name"], "path": item["path"],
-        "module": item["module"], "language": item["language"],
-        "extension": item["extension"], "size_bytes": item["size_bytes"],
-        "modified": item["modified"], "connections": connection_counts[item["path"]],
-    } for item in files]
+        symbols, refs = extract(content.decode("utf-8", "ignore"), extension) if content and extension in LANGUAGES else ([], [])
+        files.append({
+            "path": relative, "name": path.name, "extension": extension,
+            "language": LANGUAGES.get(extension, extension.lstrip(".").upper() or "File"),
+            "module": relative.split("/", 1)[0] if "/" in relative else "root",
+            "size_bytes": stat.st_size,
+            "modified": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(timespec="seconds"),
+            "modified_ns": stat.st_mtime_ns, "signature": signature, "symbols": symbols, "refs": refs,
+        })
+    return files, reused
+
+
+def _match(base: str, suffixes: tuple[str, ...], known: set[str]) -> str | None:
+    base = posixpath.normpath(base)
+    candidates = [base] + [base + suffix for suffix in suffixes]
+    stem, extension = posixpath.splitext(base)
+    if extension in {".js", ".jsx", ".mjs"}:  # TypeScript sources import their compiled names
+        candidates += [stem + ".ts", stem + ".tsx"]
+    return next((path for path in candidates if path in known), None)
+
+
+def _resolve(source: str, kind: str, ref: str, known: set[str], by_name: dict[str, list[str]]) -> str | None:
+    family = FAMILIES.get(posixpath.splitext(source)[1].lower(), "")
+    suffixes = SUFFIXES.get(family, ()) if kind != "path" else ()
+    parent = posixpath.dirname(source)
+    if ref.startswith("/"):
+        bases = [ref.lstrip("/"), "public" + ref]
+    elif ref.startswith("."):
+        bases = [posixpath.join(parent, ref)]
+    elif ref[:2] in {"@/", "~/"}:
+        # shortcut: assumes the alias means <package>/src or <package>, read tsconfig paths if projects need others
+        bases, folder = [], parent
+        while True:
+            bases += [posixpath.join(folder, "src", ref[2:]), posixpath.join(folder, ref[2:])]
+            if not folder: break
+            folder = posixpath.dirname(folder)
+    else:
+        bases = [posixpath.join(parent, ref), ref]
+    for base in bases:
+        found = _match(base, suffixes, known)
+        if found: return found
+    if ref.startswith((".", "@/", "~/")) and kind != "path":
+        return None
+    if family == "python" and kind == "import" and ref.split("/", 1)[0] in sys.stdlib_module_names:
+        return None
+    # Source roots: "app/db" may live at "backend/app/db.py". Prefer the closest match.
+    tail = posixpath.normpath(ref.lstrip("./")) if ref.strip("./") else ""
+    if not tail: return None
+    matches = [path for suffix in ("", *suffixes) for path in by_name.get(posixpath.basename(tail + suffix), []) if path.endswith("/" + tail + suffix)]
+    if len(matches) > 1 and "/" not in tail:
+        return None
+    return max(matches, key=lambda path: len(posixpath.commonprefix([path, source])), default=None)
+
+
+def build_graph(files: list[dict[str, Any]]) -> dict[str, Any]:
+    """Resolve every stored reference to a project file. One edge per pair."""
+    known = {item["path"] for item in files}
+    by_name: dict[str, list[str]] = {}
+    for path in sorted(known):
+        by_name.setdefault(posixpath.basename(path), []).append(path)
+    edges: dict[tuple[str, str], str] = {}
+    for item in files:
+        source = item["path"]
+        for kind, ref in item.get("refs", []):
+            ref = ref.strip().replace("\\", "/")
+            target = _resolve(source, kind, ref, known, by_name)
+            if not target and kind == "import" and FAMILIES.get(item["extension"]) == "python" and "/" in ref.strip("./"):
+                target = _resolve(source, kind, posixpath.dirname(ref), known, by_name)  # "from module import name"
+            if target and target != source:
+                edges.setdefault((source, target), kind)
+    connected = {path for pair in edges for path in pair}
     return {
-        "nodes": nodes,
-        "edges": sorted(edges, key=lambda edge: (edge["source"], edge["target"], edge["kind"])),
-        "summary": {
-            "node_count": len(nodes), "edge_count": len(edges),
-            "connected_files": sum(1 for count in connection_counts.values() if count),
-            "isolated_files": sum(1 for count in connection_counts.values() if not count),
-            "reused_sources": len(reusable_sources),
-        },
+        "edges": [{"source": source, "target": target, "kind": kind} for (source, target), kind in sorted(edges.items())],
+        "summary": {"node_count": len(files), "edge_count": len(edges), "connected_files": len(connected), "isolated_files": len(known) - len(connected)},
     }
-
-
-def related_files(graph: dict[str, Any], path: str, depth: int = 1) -> dict[str, Any]:
-    path = path.replace("\\", "/").lstrip("./")
-    nodes = {node["id"]: node for node in graph.get("nodes", [])}
-    if path not in nodes:
-        matches = [node_id for node_id in nodes if node_id.endswith(path)]
-        if len(matches) == 1:
-            path = matches[0]
-        else:
-            return {"file": path, "found": False, "matches": matches[:20], "relations": []}
-    visited = {path}
-    frontier = {path}
-    relations: list[dict[str, Any]] = []
-    for level in range(1, max(1, depth) + 1):
-        next_frontier: set[str] = set()
-        for edge in graph.get("edges", []):
-            if edge["source"] in frontier or edge["target"] in frontier:
-                neighbor = edge["target"] if edge["source"] in frontier else edge["source"]
-                relations.append({**edge, "depth": level})
-                if neighbor not in visited:
-                    next_frontier.add(neighbor)
-        visited.update(next_frontier)
-        frontier = next_frontier
-        if not frontier:
-            break
-    unique = list({(item["source"], item["target"], item["kind"]): item for item in relations}.values())
-    return {"file": path, "found": True, "node": nodes[path], "related_nodes": [nodes[node_id] for node_id in sorted(visited - {path})], "relations": unique}

@@ -1,15 +1,19 @@
-import importlib.util
+import http.client
 import json
+import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
-MODULE_PATH = Path(__file__).parents[1] / ".agents" / "memory" / "memory_manager.py"
-SPEC = importlib.util.spec_from_file_location("memory_manager", MODULE_PATH)
-memory_manager = importlib.util.module_from_spec(SPEC)
-assert SPEC.loader
-SPEC.loader.exec_module(memory_manager)
+MEMORY_SOURCE = Path(__file__).parents[1] / ".agents" / "memory"
+sys.path.insert(0, str(MEMORY_SOURCE))
+import brain
+import memory_manager
+import server
 
 
 class ProjectMemoryTests(unittest.TestCase):
@@ -31,18 +35,8 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertTrue((self.root / ".agents/memory/context.md").exists())
         self.assertTrue((self.root / ".agents/memory/visualizer.html").exists())
         dashboard = (self.root / ".agents/memory/visualizer.html").read_text(encoding="utf-8")
-        self.assertIn("File relationship graph", dashboard)
-        self.assertIn("Edit history", dashboard)
-        self.assertIn('id="projectSelect"', dashboard)
-        self.assertIn('id="agentSelect"', dashboard)
-        self.assertIn("All AI agents", dashboard)
-        self.assertIn("activeAgentKey", dashboard)
-        self.assertIn('id="graphZoomIn"', dashboard)
-        self.assertIn('id="graphFullscreen"', dashboard)
-        self.assertIn('id="historyType"', dashboard)
-        self.assertIn('value="commit"', dashboard)
-        self.assertIn('class="history-details"', dashboard)
-        self.assertIn("pointermove", dashboard)
+        self.assertNotIn("/*BRAIN_DATA*/", dashboard)
+        self.assertIn('"id":"src/main.py"', dashboard)
         self.assertEqual(len(data["agent_catalog"]), 8)
 
     def test_scans_detailed_git_commit_history(self):
@@ -56,6 +50,8 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertTrue(data["git"]["is_repository"])
         self.assertEqual(data["git"]["commits"][0]["subject"], "Add sample files")
         self.assertIn("README.md", {item["path"] for item in data["git"]["commits"][0]["files"]})
+        with mock.patch.object(memory_manager.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 20)):
+            self.assertEqual(memory_manager.scan(self.root)["git"]["commits"], data["git"]["commits"])
 
     def test_scan_preserves_durable_records(self):
         memory_manager.scan(self.root)
@@ -78,50 +74,196 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertNotIn(".agents/memory/memory.json", paths)
         self.assertEqual(first["summary"]["file_count"], second["summary"]["file_count"])
 
-    def test_builds_file_relationship_graph_and_related_query(self):
-        (self.root / "src" / "utils.py").write_text("VALUE = 1\n", encoding="utf-8")
-        (self.root / "src" / "main.py").write_text("from . import utils\nprint(utils.VALUE)\n", encoding="utf-8")
-        data = memory_manager.scan(self.root)
-        self.assertEqual(data["schema_version"], 4)
-        self.assertGreaterEqual(data["graph"]["summary"]["edge_count"], 1)
-        related = memory_manager.related_files(data["graph"], "src/main.py")
-        self.assertTrue(related["found"])
-        self.assertIn("src/utils.py", {node["path"] for node in related["related_nodes"]})
+    def write(self, path, text):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
 
-    def test_incremental_scan_reuses_signatures_and_graph_sources(self):
-        (self.root / "src" / "utils.py").write_text("VALUE = 1\n", encoding="utf-8")
-        (self.root / "src" / "main.py").write_text("from . import utils\n", encoding="utf-8")
+    def edges(self, data):
+        return {(edge["source"], edge["target"]) for edge in data["graph"]["edges"]}
+
+    def test_resolves_references_across_languages(self):
+        self.write("src/utils.py", "VALUE = 1\n")
+        self.write("src/main.py", "from . import utils\nimport json\n")
+        self.write("tools/json.py", "")
+        self.write("web/src/app.ts", 'import { a } from "./lib/api";\nimport b from "@/shared/button";\nimport c from "./esm.js";\nimport React from "react";\n')
+        self.write("web/src/lib/api.ts", 'export * from "../shared/button";\n')
+        self.write("web/src/shared/button.tsx", "export const Button = () => null;\n")
+        self.write("web/src/esm.ts", "")
+        self.write("backend/app/db.py", "def connect(): pass\n")
+        self.write("backend/app/api.py", "from app.db import connect\n")
+        self.write("jvm/src/com/acme/User.java", "")
+        self.write("jvm/src/com/acme/Shop.java", "import com.acme.User;\n")
+        self.write("docs/guide.md", "[code](../src/utils.py)\n")
+        self.write("broken.py", "import src.utils\ndef (:\n")
+        data = memory_manager.scan(self.root)
+        self.assertEqual(self.edges(data), {
+            ("src/main.py", "src/utils.py"), ("web/src/app.ts", "web/src/lib/api.ts"), ("web/src/app.ts", "web/src/shared/button.tsx"),
+            ("web/src/app.ts", "web/src/esm.ts"), ("web/src/lib/api.ts", "web/src/shared/button.tsx"), ("backend/app/api.py", "backend/app/db.py"),
+            ("jvm/src/com/acme/Shop.java", "jvm/src/com/acme/User.java"), ("docs/guide.md", "src/utils.py"), ("broken.py", "src/utils.py"),
+        })
+        symbols = {item["path"]: item["symbols"] for item in data["files"]}
+        self.assertEqual(symbols["backend/app/db.py"], ["connect"])
+        self.assertEqual(symbols["web/src/shared/button.tsx"], ["Button"])
+
+    def test_lobes_open_up_folders_that_hold_everything(self):
+        paths = ["readme.md", *(f"repo/apps/{app}/src/{part}/{n}.ts" for app in ("web", "api") for part in ("ui", "data") for n in range(20)), *(f"extra{n}/a.ts" for n in range(12))]
+        lobes = brain.assign_lobes(paths)
+        self.assertEqual(set(lobes), set(paths))
+        self.assertEqual(lobes["repo/apps/web/src/ui/1.ts"], "repo/apps/web/src/ui")
+        self.assertLessEqual(len(set(lobes.values())), brain.MAX_LOBES)
+        self.assertEqual(lobes["extra9/a.ts"], "other folders")
+
+    def test_related_shows_neighbours_and_memories(self):
+        self.write("src/utils.py", "VALUE = 1\n")
+        self.write("src/main.py", "from . import utils\n")
+        memory_manager.scan(self.root)
+        memory_manager.add_record(self.root, "notes", {"text": "Values are frozen"}, ["utils.py"])
+        result = memory_manager.related(self.root, "./main.py")
+        self.assertEqual([item["id"] for item in result["neurons"]], ["src/utils.py"])
+        deeper = memory_manager.related(self.root, "src/main.py", depth=2)
+        self.assertEqual([item["id"] for item in deeper["neurons"]], ["note:1", "src/utils.py"])
+        with self.assertRaises(SystemExit): memory_manager.related(self.root, "missing.py")
+
+    def test_incremental_scan_reuses_unchanged_files(self):
+        self.write("src/utils.py", "VALUE = 1\n")
+        self.write("src/main.py", "from . import utils\n")
         first = memory_manager.scan(self.root)
         second = memory_manager.scan(self.root)
-        self.assertEqual(second["summary"]["scan_mode"], "incremental")
-        self.assertEqual(second["summary"]["reused_file_signatures"], second["summary"]["file_count"])
-        self.assertEqual(second["summary"]["reused_graph_sources"], second["summary"]["file_count"])
+        self.assertEqual(second["summary"]["reused_files"], second["summary"]["file_count"])
         self.assertEqual(second["graph"]["edges"], first["graph"]["edges"])
-        (self.root / "src" / "main.py").write_text("print('no import')\n", encoding="utf-8")
+        self.write("src/main.py", "print('no import')\n")
         changed = memory_manager.scan(self.root)
-        self.assertEqual(changed["graph"]["summary"]["edge_count"], 0)
-        full = memory_manager.scan(self.root, full_scan=True)
-        self.assertEqual(full["summary"]["scan_mode"], "full")
-        self.assertEqual(full["summary"]["reused_file_signatures"], 0)
-        self.assertEqual(full["summary"]["reused_graph_sources"], 0)
+        self.assertEqual(changed["summary"]["reused_files"], changed["summary"]["file_count"] - 1)
+        self.assertEqual(changed["graph"]["edges"], [])
+        self.assertEqual(memory_manager.scan(self.root, full_scan=True)["summary"]["reused_files"], 0)
 
-    def test_doctor_migrates_recoverable_schema_with_backup(self):
+    def test_git_decides_which_files_exist(self):
+        subprocess.run(["git", "init", str(self.root)], check=True, capture_output=True)
+        self.write("app/.gitignore", "local/\n")
+        self.write("app/local/private.py", "")
+        self.write("app/tool.dll", "")
+        self.write("app/ünïcode.py", "")
+        paths = {item["path"] for item in memory_manager.scan(self.root)["files"]}
+        self.assertEqual(paths, {"README.md", "src/main.py", "app/.gitignore", "app/ünïcode.py"})
+
+    def test_older_store_keeps_memories_and_gains_symbols(self):
         data = memory_manager.scan(self.root)
-        data["schema_version"] = 3
+        data.update({"schema_version": 4, "notes": [{"id": 1, "text": "Keep me"}], "decisions": [{"id": 1, "title": "Old", "rationale": "Reason"}]})
+        data["graph"]["nodes"] = [{"id": "src/main.py"}]
+        data["git"]["remotes"] = [{"name": "origin", "url": "https://user:token@example.test"}]
+        for item in data["files"]: item.pop("refs"), item.pop("symbols")
         data.pop("chat_sources")
-        data.pop("agent_catalog")
         store = self.root / ".agents/memory/memory.json"
         store.write_text(json.dumps(data), encoding="utf-8")
         report = memory_manager.doctor(self.root)
         self.assertFalse(report["ok"])
-        self.assertIn("upgrade schema 3 to 4", report["issues"])
-        repaired = memory_manager.doctor(self.root, repair=True)
-        self.assertTrue(repaired["ok"])
+        self.assertIn("upgrade schema 4 to 5", report["issues"])
+        self.write("src/main.py", "def start(): pass\n")
+        self.assertTrue(memory_manager.doctor(self.root, repair=True)["ok"])
         self.assertTrue((self.root / ".agents/memory/memory.json.bak").exists())
-        migrated = memory_manager.load_memory(self.root)
-        self.assertEqual(migrated["schema_version"], 4)
-        self.assertIn("chat_sources", migrated)
-        self.assertEqual(len(migrated["agent_catalog"]), 8)
+        migrated = memory_manager.scan(self.root)
+        self.assertEqual((migrated["schema_version"], migrated["notes"][0]["text"], migrated["decisions"][0]["title"]), (5, "Keep me", "Old"))
+        self.assertIn("start", next(item for item in migrated["files"] if item["path"] == "src/main.py")["symbols"])
+        self.assertNotIn("token", store.read_text(encoding="utf-8"))
+
+    def test_recall_ranks_matches_then_neighbours(self):
+        self.write("src/auth_token.py", "def refresh_session(): pass\n")
+        self.write("src/main.py", "from . import auth_token\n")
+        memory_manager.scan(self.root)
+        memory_manager.add_record(self.root, "decisions", {"title": "Rotate tokens daily", "rationale": "Limits leaks"})
+        network = memory_manager.live_brain(self.root)
+        found = brain.recall(network, "where do we refresh the auth token?")
+        self.assertEqual(found[0]["id"], "src/auth_token.py")
+        self.assertIn("decision:1", {item["id"] for item in found})
+        neighbour = next(item for item in found if item["id"] == "src/main.py")
+        self.assertEqual(neighbour["via"], "src/auth_token.py")
+        self.assertFalse(neighbour["sure"])
+        self.assertEqual(brain.recall(network, "ok, do it please"), [])
+
+    def test_files_used_together_grow_a_synapse(self):
+        self.write("src/other.py", "")
+        memory_manager.scan(self.root)
+        directory = self.root / ".agents/memory"
+        for _ in range(3):
+            brain.log_activity(directory, "edit", ["src/main.py"], "one")
+            brain.log_activity(directory, "edit", ["src/other.py"], "one")
+        kinds = {(item["source"], item["target"]): item["kind"] for item in memory_manager.live_brain(self.root)["synapses"]}
+        self.assertEqual(kinds[("src/main.py", "src/other.py")], "together")
+
+    def test_connecting_claude_keeps_existing_settings(self):
+        self.write(".claude/settings.json", json.dumps({"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}))
+        memory_manager.enable_agent(self.root, "claude")
+        memory_manager.enable_agent(self.root, "claude")
+        settings = json.loads((self.root / ".claude/settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(settings["model"], "opus")
+        self.assertEqual([len(settings["hooks"][event]) for event in memory_manager.CLAUDE_HOOKS], [1, 1, 1, 2])
+        self.write(".claude/settings.json", "{ not json")
+        with self.assertRaises(SystemExit): memory_manager.enable_agent(self.root, "claude")
+        self.assertEqual((self.root / ".claude/settings.json").read_text(encoding="utf-8"), "{ not json")
+
+    def test_claude_hooks_brief_recall_and_log(self):
+        directory = self.root / ".agents/memory"
+        directory.mkdir(parents=True)
+        for name in ("memory_manager.py", "relation_graph.py", "brain.py", "brain.html", "memory_hook.py"): shutil.copy2(MEMORY_SOURCE / name, directory / name)
+        self.write("src/billing_invoice.py", "def total(): pass\n")
+
+        def hook(mode, event):
+            return subprocess.run([sys.executable, str(directory / "memory_hook.py"), mode], input=json.dumps(event).encode(), capture_output=True)
+
+        briefing = hook("session", {"source": "startup"})
+        self.assertEqual(briefing.returncode, 0, briefing.stderr)
+        self.assertTrue(briefing.stdout.startswith(b"# Project memory"))
+        self.assertLess(len(briefing.stdout), 10_000)
+        self.assertIn(b"src/billing_invoice.py", hook("prompt", {"prompt": "fix the billing invoice \u2013 now", "session_id": "abc"}).stdout)
+        self.assertEqual(hook("prompt", {"prompt": "yes, go ahead"}).stdout, b"")
+        self.assertEqual(hook("prompt", {"prompt": "<task-notification> billing invoice finished"}).stdout, b"")
+        self.assertEqual(hook("tool", {"tool_name": "Edit", "tool_input": {"file_path": str(self.root / "src" / "main.py")}, "session_id": "abc"}).returncode, 0)
+        hook("tool", {"tool_name": "Read", "tool_input": {"file_path": str(Path(self.root).parent / "outside.py")}})
+        events = brain.read_activity(directory)
+        self.assertEqual([(event["kind"], event["ids"][0]) for event in events], [("recall", "src/billing_invoice.py"), ("edit", "src/main.py")])
+        self.assertNotIn("invoice \u2013 now", (directory / "activity.jsonl").read_text(encoding="utf-8"))
+        (directory / "memory.json").write_text("{ broken", encoding="utf-8")
+        self.assertEqual(hook("prompt", {"prompt": "billing invoice"}).returncode, 1)
+
+    def test_background_scans_never_lose_a_memory(self):
+        memory_manager.scan(self.root)
+        scans = [threading.Thread(target=memory_manager.scan, args=(self.root,)) for _ in range(3)]
+        notes = [threading.Thread(target=memory_manager.add_record, args=(self.root, "notes", {"text": str(number)})) for number in range(6)]
+        for thread in scans + notes: thread.start()
+        for thread in scans + notes: thread.join()
+        self.assertEqual({note["text"] for note in memory_manager.load_memory(self.root)["notes"]}, {str(number) for number in range(6)})
+
+    def test_server_recalls_remembers_and_refuses_other_sites(self):
+        memory_manager.scan(self.root)
+        live = server.Server(("127.0.0.1", 0), None)
+        port = live.server_address[1]
+        live.RequestHandlerClass = server.make_handler(self.root, port)
+        threading.Thread(target=live.serve_forever, daemon=True).start()
+
+        def request(method, path, body=None, **headers):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            connection.request(method, path, json.dumps(body) if body is not None else None, {"Content-Type": "application/json", "Host": f"localhost:{port}", **headers})
+            response = connection.getresponse()
+            text = response.read().decode("utf-8")
+            connection.close()
+            return response.status, text
+
+        try:
+            self.assertEqual(request("GET", "/")[0], 200)
+            self.assertEqual(json.loads(request("GET", "/api/recall?q=main")[1])[0]["id"], "src/main.py")
+            self.assertEqual(request("POST", "/api/memory", {"kind": "task", "title": "Ship", "files": ["src/main.py"]})[0], 201)
+            self.assertEqual(request("POST", "/api/task", {"id": "1", "status": "done"})[0], 200)
+            task = memory_manager.load_memory(self.root)["tasks"][0]
+            self.assertEqual((task["status"], task["files"]), ("done", ["src/main.py"]))
+            for status, answer in ((400, request("POST", "/api/memory", {"kind": "decision", "title": "No reason"})), (400, request("POST", "/api/memory", {"kind": "note", "title": "x", "files": ["nope.py"]})),
+                                   (403, request("GET", "/api/brain", Host="evil.test")), (403, request("POST", "/api/memory", {"kind": "note", "title": "x"}, Origin="https://evil.test")),
+                                   (404, request("GET", "/memory.json")), (404, request("GET", "/projects/../memory.js"))):
+                self.assertEqual(answer[0], status, answer[1])
+            self.assertEqual(memory_manager.load_memory(self.root)["notes"], [])
+        finally:
+            live.shutdown()
+            live.server_close()
 
     def test_records_dated_change_history(self):
         memory_manager.scan(self.root)
@@ -132,9 +274,9 @@ class ProjectMemoryTests(unittest.TestCase):
 
     def test_enables_agents_and_imports_chat_metadata(self):
         memory_manager.scan(self.root)
-        agent = memory_manager.enable_agent(self.root, "claude")
-        self.assertEqual(agent["name"], "Claude")
-        self.assertTrue((self.root / "CLAUDE.md").exists())
+        agent = memory_manager.enable_agent(self.root, "codex")
+        self.assertEqual(agent["name"], "Codex")
+        self.assertIn("recall", (self.root / "AGENTS.md").read_text(encoding="utf-8"))
         custom = memory_manager.register_agent(self.root, "Local Agent", ".local-agent/instructions.md")
         self.assertEqual(custom["instruction_file"], ".local-agent/instructions.md")
         self.assertTrue((self.root / ".local-agent/instructions.md").exists())
@@ -159,7 +301,7 @@ class ProjectMemoryTests(unittest.TestCase):
         session_file.write_text("\n".join([
             json.dumps({"timestamp": "2026-11-08T09:00:00Z", "type": "session_meta", "payload": {"id": session_id, "cwd": str(self.root), "timestamp": "2026-11-08T09:00:00Z"}}),
             json.dumps({"type": "response_item", "payload": {"role": "user", "content": "private transcript text"}}),
-            json.dumps({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "Implemented the parser and passed tests. api_key=supersecret"}}),
+            json.dumps({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "Implemented the parser and passed tests. api_key=supersecret and \"password\": \"super secret two\""}}),
         ]) + "\n", encoding="utf-8")
         records = memory_manager.sync_codex_chats(self.root, codex_home)
         self.assertEqual(len(records), 1)
@@ -170,14 +312,15 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertIn("Implemented the parser", stored["chats"][0]["handoff"])
         self.assertIn("[redacted]", stored["chats"][0]["handoff"])
         self.assertNotIn("supersecret", json.dumps(stored["chats"]))
+        self.assertNotIn("secret two", json.dumps(stored["chats"]))
         self.assertNotIn("private transcript text", json.dumps(stored["chats"]))
         context = (self.root / ".agents/memory/context.md").read_text(encoding="utf-8")
-        self.assertIn("Recent Chat Handoffs", context)
+        self.assertIn("Earlier chats", context)
         self.assertIn("Implemented the parser", context)
-        dashboard = (self.root / ".agents/memory/visualizer.html").read_text(encoding="utf-8")
-        self.assertIn("Read handoff", dashboard)
         refreshed = memory_manager.scan(self.root)
         self.assertEqual(len([chat for chat in refreshed["chats"] if chat["agent"] == "Codex"]), 1)
+        session_file.unlink()  # Codex cleans up old sessions; the memory of them must stay
+        self.assertIn("Implemented the parser", memory_manager.scan(self.root)["chats"][0]["handoff"])
 
     def test_tracks_another_project_from_its_memory(self):
         memory_manager.scan(self.root, display_name="Primary")
@@ -185,12 +328,10 @@ class ProjectMemoryTests(unittest.TestCase):
             other = Path(other_temp)
             (other / "app.py").write_text("print('other')\n", encoding="utf-8")
             memory_manager.scan(other, display_name="Other project")
-            record = memory_manager.track_project(self.root, other)
-            self.assertEqual(record["name"], "Other project")
-            self.assertEqual(record["file_count"], 1)
-            self.assertIn("graph", record["snapshot"])
-            self.assertNotIn("files", record["snapshot"])
-            self.assertNotIn("projects", record["snapshot"])
+            record = memory_manager.track_projects(self.root, [{"path": str(other)}])[0]
+            self.assertEqual((record["name"], record["file_count"]), ("Other project", 1))
+            self.assertIn("app.py", (self.root / ".agents/memory/projects" / f"{record['id']}.js").read_text(encoding="utf-8"))
+            self.assertEqual({item["name"] for item in memory_manager.scan(self.root)["projects"]}, {"Primary", "Other project"})
 
     def test_syncs_and_deduplicates_project_manifest(self):
         memory_manager.scan(self.root)
@@ -204,16 +345,8 @@ class ProjectMemoryTests(unittest.TestCase):
             records = memory_manager.sync_projects(self.root, manifest)
             self.assertEqual(len(records), 1)
             self.assertEqual(records[0]["name"], "Updated label")
-            self.assertIn("snapshot", records[0])
-            deep_records = memory_manager.sync_projects(self.root, manifest, deep_scan=True, max_files=100)
-            self.assertEqual(len(deep_records), 1)
-            project_id = deep_records[0]["id"]
-            snapshot_path = self.root / ".agents/memory/projects" / f"{project_id}.json"
-            self.assertTrue(snapshot_path.exists())
-            snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(snapshot["agent_catalog"]), 8)
-            self.assertTrue((self.root / ".agents/memory/projects" / f"{project_id}.html").exists())
-            self.assertIn("dashboard_file", deep_records[0])
+            self.assertTrue((self.root / ".agents/memory/projects/two.js").exists())
+            self.assertFalse((other / ".agents").exists())
 
 
 if __name__ == "__main__":

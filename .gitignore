@@ -5,6 +5,9 @@ __pycache__/
 .agents/memory/memory.json.bak
 .agents/memory/context.md
 .agents/memory/visualizer.html
+.agents/memory/activity.jsonl
+.agents/memory/memory.lock
+.agents/memory/*.tmp
 .agents/memory/*.local.json
 .agents/memory/projects/
 # Retained locally from the original private chat-analytics prototype.

@@ -1,0 +1,737 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Agent Memory</title>
+<style>
+:root {
+  --paper: #f2f5f6; --surface: #ffffff; --ink: #101820; --second: #46545e; --muted: #5f6d77;
+  --line: #d5dde1; --recall: #2556d8; --recall-soft: #e6ecfb; --live: #d9480f; --live-ink: #a83409;
+  --sans: "Aptos", "Segoe UI", system-ui, sans-serif;
+  --plate: "Constantia", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --mono: "Cascadia Code", Consolas, ui-monospace, monospace;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; display: grid; grid-template-columns: 376px minmax(0, 1fr); background: var(--paper); color: var(--ink); font: 14px/20px var(--sans); }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--recall); outline-offset: 2px; }
+h1, h2, h3, p, ul { margin: 0; padding: 0; }
+ul { list-style: none; }
+[hidden] { display: none !important; }
+
+/* Panel */
+.panel { display: flex; flex-direction: column; min-height: 0; height: 100vh; background: var(--surface); border-right: 1px solid var(--line); }
+.head { padding: 20px 24px 16px; border-bottom: 1px solid var(--line); }
+.head h1 { font: 500 28px/32px var(--plate); overflow-wrap: anywhere; }
+.head select { width: 100%; height: 36px; margin-top: 12px; }
+.recall { position: relative; margin-top: 8px; }
+.recall input { width: 100%; height: 40px; padding: 0 12px; }
+.field, .head select, .recall input { border: 1px solid #aab6bd; border-radius: 8px; background: var(--surface); }
+.recall input:focus { outline: 2px solid var(--recall); outline-offset: -1px; }
+.recall input::placeholder { color: var(--muted); }
+.body { flex: 1; overflow-y: auto; padding: 20px 24px 32px; overscroll-behavior: contain; }
+.body h2 { font: 500 20px/28px var(--plate); overflow-wrap: anywhere; }
+.body h3 { margin: 24px 0 8px; font-size: 14px; font-weight: 600; }
+.body p { color: var(--second); overflow-wrap: anywhere; }
+.body p + p { margin-top: 8px; }
+.meta { color: var(--muted); font-size: 13px; }
+.back { margin: 0 0 12px -8px; padding: 4px 8px; border: 0; border-radius: 8px; background: none; color: var(--second); }
+.back:hover { background: var(--paper); }
+.row { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; width: calc(100% + 16px); margin: 0 -8px; padding: 6px 8px; border: 0; border-radius: 8px; background: none; text-align: left; }
+.row:hover { background: var(--paper); }
+.row svg { width: 12px; height: 12px; margin: 4px 2px; }
+.row b { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.row span { display: block; color: var(--muted); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.row .clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.symbols { font: 13px/20px var(--mono); color: var(--second); overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.button { min-height: 36px; padding: 0 12px; border: 1px solid #aab6bd; border-radius: 8px; background: var(--surface); transition: background-color .12s var(--ease); }
+.button:hover { background: var(--paper); }
+.button.primary { border-color: var(--ink); background: var(--ink); color: #fff; }
+.button.primary:hover { background: #2a3640; }
+.button:disabled { opacity: .5; cursor: default; }
+.filter { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 24px 0 8px; }
+.filter h3 { margin: 0; }
+.filter select { height: 32px; max-width: 176px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 13px; }
+form { display: grid; gap: 8px; margin-top: 8px; }
+form label { display: grid; gap: 4px; font-size: 13px; color: var(--second); }
+.field { width: 100%; min-height: 36px; padding: 6px 10px; color: var(--ink); font-size: 14px; }
+textarea.field { min-height: 64px; resize: vertical; }
+.problem { color: #b42318; }
+
+/* Stage */
+.stage { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100vh; min-width: 0; overflow: hidden; }
+.plate { position: relative; min-height: 0; overflow: hidden; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+canvas:focus-visible { outline-offset: -4px; }
+canvas.turning { cursor: grabbing; }
+canvas.over { cursor: pointer; }
+.status { position: absolute; top: 20px; left: 24px; max-width: min(520px, calc(100% - 232px)); color: var(--second); pointer-events: none; }
+.status code { font: 13px/20px var(--mono); }
+.status i { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--muted); }
+.status.live i { background: var(--live); }
+.view { position: absolute; top: 16px; right: 24px; display: flex; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden; }
+.view button { min-width: 36px; height: 36px; padding: 0 12px; border: 0; background: none; }
+.view button + button { border-left: 1px solid var(--line); }
+.view button:hover { background: var(--paper); }
+.view button:focus-visible { outline-offset: -2px; }
+.lobe { position: absolute; left: 0; top: 0; padding: 2px 4px; border: 0; border-radius: 4px; background: none; font: 15px/20px var(--plate); white-space: nowrap; max-width: 196px; overflow: hidden; text-overflow: ellipsis; }
+.lobe small { font: 13px/20px var(--sans); color: var(--muted); }
+.lobe:hover, .lobe[aria-pressed=true] { background: var(--ink); color: #fff; }
+.lobe:hover small, .lobe[aria-pressed=true] small { color: #fff; }
+.tip { position: absolute; left: 0; top: 0; max-width: 288px; padding: 8px 12px; border-radius: 8px; background: var(--ink); color: #fff; pointer-events: none; overflow-wrap: anywhere; }
+.tip span { display: block; color: #c4ced4; font-size: 13px; }
+.key { position: absolute; left: 24px; bottom: 12px; display: flex; flex-wrap: wrap; gap: 4px 16px; padding-right: 24px; color: var(--second); font-size: 13px; pointer-events: none; }
+.key span { display: inline-flex; align-items: center; gap: 6px; }
+.key svg { width: 12px; height: 12px; }
+
+/* Timeline */
+.time { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 16px; align-items: center; padding: 12px 24px 16px; border-top: 1px solid var(--line); background: var(--surface); }
+.track { position: relative; height: 56px; }
+.track svg { position: absolute; inset: 0 0 16px; width: 100%; height: 40px; }
+.track output { position: absolute; left: 0; right: 0; bottom: -2px; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track input { position: absolute; inset: 0 0 16px; width: 100%; height: 40px; margin: 0; background: none; appearance: none; cursor: ew-resize; }
+.track input::-webkit-slider-thumb { appearance: none; width: 8px; height: 40px; border: 0; border-radius: 4px; background: var(--live); opacity: .85; }
+.track input::-moz-range-thumb { width: 8px; height: 40px; border: 0; border-radius: 4px; background: var(--live); opacity: .85; }
+.time select { height: 36px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+
+@media (max-width: 860px) {
+  html, body { height: auto; }
+  body { display: flex; flex-direction: column-reverse; }
+  .stage { height: 76vh; height: 76svh; }
+  .panel { height: auto; border-right: 0; border-top: 1px solid var(--line); }
+  .body { overflow: visible; }
+  .status { left: 16px; top: 60px; max-width: calc(100% - 32px); }
+  .view { right: 16px; top: 12px; }
+  .key { left: 16px; font-size: 12px; }
+  .lobe { max-width: 116px; font-size: 13px; background: rgb(242 245 246 / .85); }
+  .time { padding: 12px 16px; gap: 12px; }
+  .time select { max-width: 96px; }
+}
+</style>
+</head>
+<body>
+<aside class="panel">
+  <header class="head">
+    <h1 id="name"></h1>
+    <select id="project" aria-label="Project" hidden></select>
+    <form class="recall" id="recallForm" role="search"><input id="query" type="search" placeholder="Recall a topic, file or decision" aria-label="Recall" autocomplete="off"></form>
+  </header>
+  <main class="body" id="body" tabindex="-1"></main>
+</aside>
+<section class="stage" aria-label="The brain">
+  <div class="plate" id="plate">
+    <canvas id="canvas" tabindex="0" role="img"></canvas>
+    <p class="status" id="status" aria-live="polite"></p>
+    <div class="view" role="group" aria-label="View">
+      <button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button><button id="reset">Reset</button>
+    </div>
+    <div class="key" id="key"></div>
+    <div class="tip" id="tip" hidden></div>
+  </div>
+  <div class="time" id="time">
+    <button class="button" id="play">Replay</button>
+    <div class="track"><svg id="bars" preserveAspectRatio="none" aria-hidden="true"></svg><input id="scrub" type="range" min="0" value="0" aria-label="Project history"><output id="when" for="scrub"></output></div>
+    <select id="kind" aria-label="History to show"><option value="">All events</option><option value="commit">Commits</option><option value="scan">Scans</option><option value="push">Pushes</option></select>
+  </div>
+</section>
+<script>
+'use strict';
+const EMBEDDED = /*BRAIN_DATA*/null;
+const $ = id => document.getElementById(id);
+const served = location.protocol.startsWith('http');
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+const INK = '#101820', QUIET = '#8796a0', PAPER = '#f2f5f6', RECALL = '#2556d8', LIVE = '#d9480f';
+const KINDS = {file: 'File', decision: 'Decision', task: 'Task', note: 'Note', chat: 'Chat'};
+const LINKS = {import: 'imports', include: 'includes', asset: 'loads', link: 'links to', path: 'refers to', about: 'is about', together: 'changes with'};
+const CLOSED = ['done', 'completed', 'cancelled'];
+
+/* Build DOM from text only: every name here comes from files, commits or chats. */
+function h(tag, props, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else if (key in node && key !== 'list') node[key] = value; else node.setAttribute(key, value);
+  }
+  node.append(...children.flat().filter(child => child !== null && child !== undefined && child !== ''));
+  return node;
+}
+const MARKS = {file: 'M6 1a5 5 0 1 0 0 10A5 5 0 0 0 6 1', decision: 'M6 0l6 6-6 6-6-6z', task: 'M1 1h10v10H1z', note: 'M6 0l6 11H0z', chat: 'M6 1a5 5 0 1 0 0 10A5 5 0 0 0 6 1M6 4a2 2 0 1 1 0 4a2 2 0 0 1 0-4'};
+function mark(kind, color = INK) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  svg.setAttribute('viewBox', '0 0 12 12'); svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('d', MARKS[kind]); path.setAttribute('fill', color); path.setAttribute('fill-rule', 'evenodd'); svg.append(path);
+  return svg;
+}
+const plural = (count, word) => `${count.toLocaleString()} ${word}${count === 1 ? '' : 's'}`;
+const day = value => { const date = new Date(value); return isNaN(date) ? '' : date.toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'}); };
+
+/* ---- Anatomy: a folded cortex, cerebellum and stem as ink contours ---- */
+function random(seed) { return () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const unit = v => { const l = Math.hypot(...v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const waves = (() => { const next = random(11); return Array.from({length: 22}, () => { const d = unit([next() * 2 - 1, next() * 2 - 1, next() * 2 - 1]), k = 30 + next() * 5; return [d[0] * k, d[1] * k, d[2] * k, next() * 6.283]; }); })();
+const fold = p => { let sum = 0; for (const w of waves) sum += Math.cos(w[0] * p[0] + w[1] * p[1] + w[2] * p[2] + w[3]); return sum / 3.3; };
+function cortex(d) {
+  let x = d[0] * .72, y = d[1] * .74, z = d[2] * 1.02;
+  x *= 1 - .16 * Math.max(0, z);                                     // the frontal lobe narrows
+  if (y < 0) y *= z < -.2 ? .52 : .64;                               // flat underside, raised over the cerebellum
+  const temporal = Math.exp(-((Math.abs(x) - .5) ** 2 + (y + .26) ** 2 + (z - .22) ** 2) / .06);
+  y -= .2 * temporal; x += Math.sign(x) * .05 * temporal;
+  const fissure = 1 - .16 * Math.exp(-((x / .06) ** 2)) * (d[1] > -.2 ? 1 : 0);
+  return [x * fissure, y * fissure + .06, z * fissure];
+}
+const cerebellum = d => [d[0] * .44, d[1] * .23 - .42, d[2] * .31 - .62];
+function stem(d) { const t = (d[1] + 1) / 2, r = .1 + .05 * t; return [d[0] * r, -.92 + t * .62, d[2] * r - .2 - (1 - t) * .1]; }
+
+function solid(shape, field, size, relief) {
+  const vertices = [], bare = [], levels = [], triangles = [], segments = [];
+  const axes = [[0, 1, 2], [1, 2, 0], [2, 0, 1]];
+  for (const [a, b, c] of axes) for (const side of [-1, 1]) {
+    const start = vertices.length;
+    for (let i = 0; i <= size; i++) for (let j = 0; j <= size; j++) {
+      const d = [0, 0, 0]; d[a] = side; d[b] = Math.tan((i / size * 2 - 1) * .7854); d[c] = Math.tan((j / size * 2 - 1) * .7854);
+      const n = unit(d), p = shape(n), level = field(p, n), dent = 1 - relief * Math.exp(-((level / .4) ** 2));
+      vertices.push([p[0] * dent, p[1] * dent, p[2] * dent]); levels.push(level); bare.push(p);
+    }
+    for (let i = 0; i < size; i++) for (let j = 0; j < size; j++) {
+      const v = start + i * (size + 1) + j;
+      const quad = side > 0 ? [[v, v + size + 1, v + 1], [v + 1, v + size + 1, v + size + 2]] : [[v, v + 1, v + size + 1], [v + 1, v + size + 2, v + size + 1]];
+      triangles.push(...quad);
+    }
+  }
+  const normals = vertices.map(() => [0, 0, 0]);
+  for (const [a, b, c] of triangles) {
+    const A = bare[a], B = bare[b], C = bare[c], u = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], v = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    for (const i of [a, b, c]) for (let k = 0; k < 3; k++) normals[i][k] += n[k];
+  }
+  const smooth = normals.map(unit);
+  for (const triangle of triangles) {
+    const cut = [];
+    for (let e = 0; e < 3; e++) {
+      const a = triangle[e], b = triangle[(e + 1) % 3];
+      if (levels[a] > 0 !== levels[b] > 0) { const t = levels[a] / (levels[a] - levels[b]); cut.push(vertices[a].map((value, k) => value + (vertices[b][k] - value) * t)); }
+    }
+    if (cut.length === 2) segments.push(...cut[0], ...cut[1], ...smooth[triangle[0]]);
+  }
+  return {vertices: new Float32Array(vertices.flat()), normals: new Float32Array(smooth.flat()), triangles: new Uint32Array(triangles.flat()), segments: new Float32Array(segments), facing: new Float32Array(vertices.length), xy: new Float32Array(vertices.length * 2)};
+}
+const parts = {
+  cortex: solid(cortex, fold, 54, .022),
+  cerebellum: solid(cerebellum, p => Math.sin((p[1] + .42 + .12 * p[0] * p[0]) * 78), 26, .0),
+  stem: solid(stem, p => Math.sin(p[1] * 26 + 1), 10, 0),
+};
+
+/* ---- State ---- */
+let brain, neurons = [], synapses = [], links = [], place = [], from = [], lobes = [], energy = [], tint = [], spikes = [];
+let selected = -1, hovered = -1, focus = null, moveStart = 0, homeData = EMBEDDED, projects = EMBEDDED ? EMBEDDED.projects : [];
+let yaw = -1.02, pitch = .2, zoom = 1, width = 0, height = 0, frame = 0, dendrites = [];
+const HOME = {yaw: -1.02, pitch: .2, zoom: 1};
+const canvas = $('canvas'), context = canvas.getContext('2d');
+
+function layout() {
+  const files = neurons.map((neuron, index) => index).filter(index => neurons[index].kind === 'file');
+  const spots = [];
+  for (let total = Math.max(24, Math.ceil(files.length * 1.5)); spots.length < files.length; total = Math.ceil(total * 1.2)) {
+    spots.length = 0;
+    for (let i = 0; i < total; i++) {
+      const y = 1 - 2 * (i + .5) / total, r = Math.sqrt(1 - y * y), angle = i * 2.39996, d = [Math.cos(angle) * r, y, Math.sin(angle) * r];
+      if (Math.abs(d[0]) > .13 && !(y < -.35 && Math.abs(d[0]) < .55) && !(y < -.3 && d[2] < -.25)) spots.push(d);
+    }
+  }
+  const free = files.map((_, i) => spots[Math.floor(i * spots.length / files.length)]);
+  const groups = new Map();
+  for (const index of files) { const name = neurons[index].lobe; if (!groups.has(name)) groups.set(name, []); groups.get(name).push(index); }
+  const gap = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2, seeds = [];
+  place = []; lobes = [];
+  for (const [name, members] of [...groups].sort((a, b) => b[1].length - a[1].length)) {
+    const seed = seeds.length ? free.reduce((best, d) => Math.min(...seeds.map(s => gap(s, d))) > Math.min(...seeds.map(s => gap(s, best))) ? d : best, free[0]) : free.reduce((best, d) => gap(d, [.85, .3, .4]) < gap(best, [.85, .3, .4]) ? d : best, free[0]);
+    free.sort((a, b) => gap(a, seed) - gap(b, seed));
+    const taken = free.splice(0, members.length), center = unit([0, 1, 2].map(k => taken.reduce((sum, d) => sum + d[k], 0)));
+    seeds.push(center);
+    taken.sort((a, b) => gap(a, center) - gap(b, center));
+    members.sort((a, b) => links[b].length - links[a].length || (neurons[a].id < neurons[b].id ? -1 : 1));
+    members.forEach((index, i) => { const p = cortex(taken[i]); place[index] = [p[0], p[1], p[2], ...taken[i]]; });
+    lobes.push({name, members, at: cortex(center), normal: center});
+  }
+  const memories = neurons.map((neuron, index) => index).filter(index => neurons[index].kind !== 'file');
+  memories.forEach((index, i) => { place[index] = [...hippocampus((i + .5) / memories.length, i % 2 ? 1 : -1), 0, 0, 0]; });
+  if (memories.length) lobes.push({name: 'Hippocampus', members: memories, at: hippocampus(.5, 1), normal: null});
+}
+function hippocampus(t, side) { const angle = -.6 + t * 4.4; return [side * (.12 + .05 * Math.sin(t * 3.1)), .04 + .21 * Math.sin(angle), .02 + .3 * Math.cos(angle)]; }
+
+function load(data, keep) {
+  const chosen = keep && selected >= 0 ? neurons[selected].id : null, before = new Map(neurons.map((neuron, i) => [neuron.id, place[i]]));
+  brain = data; neurons = data.neurons; synapses = data.synapses; links = neurons.map(() => []);
+  synapses.forEach(([a, b], i) => { links[a].push(i); links[b].push(i); });
+  layout();
+  from = keep ? place.map((p, i) => before.get(neurons[i].id) || p) : place; moveStart = keep ? performance.now() : 0;
+  energy = new Float32Array(neurons.length); tint = neurons.map(() => RECALL); spikes = []; hovered = -1; focus = null;
+  selected = chosen ? neurons.findIndex(neuron => neuron.id === chosen) : -1;
+  const next = random(5), spread = neurons.map((_, i) => i).filter(i => neurons[i].kind === 'file' && links[i].length).sort((a, b) => links[b].length - links[a].length).slice(0, 260);
+  dendrites = spread.map(i => {
+    const n = place[i].slice(3), side = unit([n[1], -n[0], .01]), up = [n[1] * side[2] - n[2] * side[1], n[2] * side[0] - n[0] * side[2], n[0] * side[1] - n[1] * side[0]];
+    const reach = .032 + .008 * Math.min(4, Math.sqrt(links[i].length)), arms = 4 + Math.floor(next() * 3), turn = next() * 6.28, strokes = [];
+    const at = (angle, r) => [0, 1, 2].map(k => (side[k] * Math.cos(angle) + up[k] * Math.sin(angle)) * r);
+    for (let a = 0; a < arms; a++) { const angle = turn + a * 6.283 / arms + next() * .5, r = reach * (.7 + next() * .6), knee = at(angle, r * .55); strokes.push([at(0, 0), knee], [knee, at(angle + .35, r)], [knee, at(angle - .3 - next() * .2, r * .9)]); }
+    return [i, strokes];
+  });
+  document.title = `${title()}: Agent Memory`; $('name').textContent = title();
+  canvas.setAttribute('aria-label', `A brain with ${plural(count('file'), 'file')} on the cortex and ${plural(neurons.length - count('file'), 'memory').replace('memorys', 'memories')} at its centre. Drag or use the arrow keys to turn it. Everything in it is also listed in the panel.`);
+  labels(); timeline(); draw();
+}
+const title = () => brain.project.display_name || brain.project.name || 'Agent Memory';
+const count = kind => neurons.reduce((sum, neuron) => sum + (neuron.kind === kind), 0);
+const other = (link, index) => synapses[link][0] === index ? synapses[link][1] : synapses[link][0];
+
+/* ---- Drawing ---- */
+let camera;
+function aim() {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch), narrow = width < 640;
+  camera = {cy, sy, cp, sp, scale: Math.min(width * (narrow ? .4 : .34), height * .5) * zoom, x: width / 2, y: height * .49};
+}
+function project(x, y, z) {
+  const {cy, sy, cp, sp, scale} = camera, X = x * cy + z * sy, Z = z * cy - x * sy, Y = y * cp - Z * sp, depth = y * sp + Z * cp, near = 1 / (1 - depth * .16);
+  return [camera.x + X * scale * near, camera.y - Y * scale * near, depth];
+}
+const towards = (x, y, z) => y * camera.sp + (z * camera.cy - x * camera.sy) * camera.cp;
+
+function hull(points) {
+  points.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const half = list => { const out = []; for (const p of list) { while (out.length > 1) { const a = out[out.length - 2], b = out[out.length - 1]; if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0) break; out.pop(); } out.push(p); } out.pop(); return out; };
+  return [...half(points), ...half(points.slice().reverse())];
+}
+function drawPart(part, strength) {
+  const {vertices, normals, triangles, segments, facing, xy} = part, body = [], c = context;
+  const {cy, sy, cp, sp, scale, x: ox, y: oy} = camera;   // project() inlined: this runs for every vertex, every frame
+  const flat = (list, at, out, to) => {
+    const x = list[at], y = list[at + 1], z = list[at + 2], Z = z * cy - x * sy, near = scale / (1 - (y * sp + Z * cp) * .16);
+    out[to] = ox + (x * cy + z * sy) * near; out[to + 1] = oy - (y * cp - Z * sp) * near;
+  };
+  for (let i = 0, v = 0; i < facing.length; i++, v += 3) {
+    flat(vertices, v, xy, i * 2); facing[i] = normals[v + 1] * sp + (normals[v + 2] * cy - normals[v] * sy) * cp - .02;
+    if (i % 9 === 0) body.push([xy[i * 2], xy[i * 2 + 1]]);
+  }
+  c.beginPath(); hull(body).forEach((p, i) => i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])); c.closePath(); c.fillStyle = PAPER; c.globalAlpha = 1; c.fill();
+  const shades = [[], [], [], []], ends = new Float32Array(4);
+  for (let s = 0; s < segments.length; s += 9) {
+    const front = towards(segments[s + 6], segments[s + 7], segments[s + 8]);
+    if (front < .03) continue;
+    const shade = .75 * (1 - front) - .4 * segments[s + 7] + .15;   // light from above, ink gathers underneath and at the edge
+    shades[Math.max(0, Math.min(3, Math.floor(shade * 4)))].push(s);
+  }
+  c.strokeStyle = INK; c.lineCap = 'round';
+  shades.forEach((list, level) => {
+    c.beginPath(); c.globalAlpha = (.46 + level * .14) * strength; c.lineWidth = .9 + level * .4;
+    for (const s of list) { flat(segments, s, ends, 0); flat(segments, s + 3, ends, 2); c.moveTo(ends[0], ends[1]); c.lineTo(ends[2], ends[3]); }
+    c.stroke();
+  });
+  c.beginPath(); c.globalAlpha = .8 * strength; c.lineWidth = 1.5;
+  for (let t = 0; t < triangles.length; t += 3) {
+    const seen = facing[triangles[t]] > 0; if (seen === facing[triangles[t + 1]] > 0 && seen === facing[triangles[t + 2]] > 0) continue;
+    const cut = [];
+    for (let e = 0; e < 3; e++) { const a = triangles[t + e], b = triangles[t + (e + 1) % 3], fa = facing[a], fb = facing[b]; if (fa > 0 !== fb > 0) { const k = fa / (fa - fb); cut.push(xy[a * 2] + (xy[b * 2] - xy[a * 2]) * k, xy[a * 2 + 1] + (xy[b * 2 + 1] - xy[a * 2 + 1]) * k); } }
+    if (cut.length === 4) { c.moveTo(cut[0], cut[1]); c.lineTo(cut[2], cut[3]); }
+  }
+  c.stroke();
+}
+let screen = [];
+function curve(a, b) {   // synapses run through the white matter, not across the surface
+  const A = now(a), B = now(b), m = project((A[0] + B[0]) * .3, (A[1] + B[1]) * .3, (A[2] + B[2]) * .3);
+  return [screen[a], m, screen[b]];
+}
+let blend = 1;
+const now = i => blend >= 1 ? place[i] : place[i].map((value, k) => from[i][k] + (value - from[i][k]) * blend);
+const size = i => (neurons[i].kind === 'file' ? Math.min(7.5, 2.6 + 1.05 * Math.sqrt(links[i].length)) * (neurons.length > 500 ? .62 : 1) : 5) * Math.sqrt(zoom) * (width < 640 ? .72 : 1);
+function shape(kind, x, y, r) {
+  const c = context;
+  if (kind === 'decision') { c.moveTo(x, y - r * 1.25); c.lineTo(x + r * 1.25, y); c.lineTo(x, y + r * 1.25); c.lineTo(x - r * 1.25, y); c.closePath(); }
+  else if (kind === 'task') c.rect(x - r, y - r, r * 2, r * 2);
+  else if (kind === 'note') { c.moveTo(x, y - r * 1.2); c.lineTo(x + r * 1.2, y + r); c.lineTo(x - r * 1.2, y + r); c.closePath(); }
+  else { c.moveTo(x + r, y); c.arc(x, y, r, 0, 6.2832); if (kind === 'chat') { c.moveTo(x + r * .4, y); c.arc(x, y, r * .4, 0, 6.2832, true); } }
+}
+function draw() { if (!frame) frame = requestAnimationFrame(render); }
+function render(time) {
+  frame = 0;
+  if (!width || !brain) return;
+  const c = context; aim();
+  blend = moveStart && !still.matches ? Math.min(1, (time - moveStart) / 700) : 1;
+  if (blend < 1) blend = Math.max(0, 1 - (1 - blend) ** 3);
+  c.clearRect(0, 0, width, height);
+  const quiet = focus || selected >= 0, behind = -.62 * camera.cy * camera.cp - .42 * camera.sp;
+  const order = behind > 0 ? ['cortex', 'stem', 'cerebellum'] : ['stem', 'cerebellum', 'cortex'];
+  for (const name of order) drawPart(parts[name], quiet ? .4 : .72);
+
+  screen = neurons.map((_, i) => { const p = now(i), s = project(p[0], p[1], p[2]); s.push(neurons[i].kind === 'file' ? towards(p[3], p[4], p[5]) : 1); return s; });
+  const lit = selected >= 0 ? new Set([selected, ...links[selected].map(link => other(link, selected))]) : focus;
+
+  // the hippocampus itself
+  if (count('file') < neurons.length) for (const side of [-1, 1]) {
+    c.beginPath(); for (let t = 0; t <= 1.001; t += .05) { const p = project(...hippocampus(t, side)); t ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]); }
+    c.globalAlpha = .9; c.lineWidth = 13 * Math.sqrt(zoom); c.strokeStyle = '#dfe6e9'; c.stroke(); c.lineWidth = 1; c.globalAlpha = .5; c.strokeStyle = INK; c.stroke();
+  }
+  // synapses
+  const path = link => { const [a, m, b] = curve(synapses[link][0], synapses[link][1]); c.moveTo(a[0], a[1]); c.quadraticCurveTo(m[0], m[1], b[0], b[1]); };
+  const base = Math.max(.07, Math.min(.42, 9 / Math.sqrt(synapses.length + 1) * .12 + .06)) * (lit ? .4 : 1);
+  for (const learned of [false, true]) {
+    c.beginPath(); c.setLineDash(learned ? [2, 5] : []); c.strokeStyle = INK; c.globalAlpha = base; c.lineWidth = 1;
+    synapses.forEach((synapse, link) => { if ((synapse[2] === 'together') === learned) path(link); }); c.stroke();
+  }
+  c.setLineDash([]);
+  if (selected >= 0) { c.beginPath(); links[selected].forEach(path); c.globalAlpha = .9; c.lineWidth = 1.5; c.strokeStyle = RECALL; c.stroke(); }
+
+  // dendrites
+  if (blend >= 1) for (const side of [0, 1]) {
+    c.beginPath(); c.strokeStyle = INK; c.lineWidth = .9; c.globalAlpha = side ? .75 : .15;
+    for (const [i, strokes] of dendrites) {
+      if ((screen[i][3] > 0 ? 1 : 0) !== side || (lit && !lit.has(i))) continue;
+      const p = place[i];
+      for (const [a, b] of strokes) { const s = project(p[0] + a[0], p[1] + a[1], p[2] + a[2]), e = project(p[0] + b[0], p[1] + b[1], p[2] + b[2]); c.moveTo(s[0], s[1]); c.lineTo(e[0], e[1]); }
+    }
+    c.stroke();
+  }
+  // cell bodies, batched by look
+  const looks = new Map();
+  screen.forEach((s, i) => {
+    const alive = energy[i] > .02, front = s[3] > 0, dim = lit && !lit.has(i) && !alive;
+    const color = alive ? tint[i] : i === selected ? RECALL : neurons[i].heat > .2 || neurons[i].kind !== 'file' ? INK : QUIET;
+    const look = `${dim ? .16 : front || alive ? 1 : .22}|${color}`;
+    if (!looks.has(look)) looks.set(look, []);
+    looks.get(look).push(i);
+  });
+  for (const [look, list] of [...looks].sort((a, b) => parseFloat(a[0]) - parseFloat(b[0]))) {
+    const [alpha, color] = look.split('|'); c.globalAlpha = +alpha; c.fillStyle = color; c.strokeStyle = PAPER; c.lineWidth = 1.5; c.beginPath();
+    for (const i of list) shape(neurons[i].kind, screen[i][0], screen[i][1], size(i) * (1 + energy[i] * .5) * (i === hovered ? 1.35 : 1));
+    if (+alpha === 1) c.stroke(); c.fill();
+  }
+  // rings spread from a firing cell
+  let busy = blend < 1;
+  for (let i = 0; i < energy.length; i++) if (energy[i] > .02) {
+    busy = true; c.beginPath(); c.globalAlpha = Math.min(1, energy[i]); c.strokeStyle = tint[i]; c.lineWidth = 1.5;
+    c.arc(screen[i][0], screen[i][1], size(i) + 4 + (1 - energy[i]) * 16, 0, 6.2832); c.stroke(); energy[i] *= .968;
+    if (energy[i] <= .02) energy[i] = 0;
+  }
+  spikes = spikes.filter(spike => {
+    const t = (time - spike.start) / 520; busy = true;
+    if (t < 0) return true;
+    const target = other(spike.link, spike.source);
+    if (t >= 1) { excite(target, spike.color, spike.force); if (spike.hops > 1) send(target, spike.color, spike.force * .55, spike.hops - 1, spike.link); return false; }
+    const [a, m, b] = curve(spike.source, target), u = 1 - t;
+    c.beginPath(); c.globalAlpha = 1; c.fillStyle = spike.color; c.arc(u * u * a[0] + 2 * u * t * m[0] + t * t * b[0], u * u * a[1] + 2 * u * t * m[1] + t * t * b[1], 2.6, 0, 6.2832); c.fill();
+    return true;
+  });
+  names(lit); placeLabels(); c.globalAlpha = 1;
+  if (turn) busy = turn(time) || busy;
+  if (busy) draw();
+}
+function names(lit) {
+  const c = context, show = lit && lit.size <= 14 ? [...lit] : selected >= 0 ? [selected] : [];
+  c.font = '13px "Aptos", "Segoe UI", sans-serif'; c.textBaseline = 'middle';
+  const used = [];
+  for (const i of show.sort((a, b) => (b === selected) - (a === selected) || links[b].length - links[a].length)) {
+    const s = screen[i], text = neurons[i].label.length > 34 ? neurons[i].label.slice(0, 33) + '…' : neurons[i].label, w = c.measureText(text).width, x = s[0] + size(i) + 7, y = s[1];
+    if (used.some(box => Math.abs(box[1] - y) < 18 && x < box[0] + box[2] + 8 && box[0] < x + w + 8)) continue;
+    used.push([x, y, w]); c.globalAlpha = .92; c.fillStyle = PAPER; c.fillRect(x - 3, y - 9, w + 6, 18); c.globalAlpha = 1; c.fillStyle = i === selected ? RECALL : INK; c.fillText(text, x, y);
+  }
+}
+
+/* ---- Lobe labels with leader lines, like an anatomical plate ---- */
+function labels() {
+  document.querySelectorAll('.lobe').forEach(node => node.remove());
+  for (const lobe of lobes) {
+    lobe.node = h('button', {className: 'lobe', type: 'button', title: lobe.name, 'aria-pressed': 'false', onclick: () => showLobe(lobe), onmouseenter: () => { if (selected < 0 && !view.locked) { focus = new Set(lobe.members); draw(); } }, onmouseleave: () => { if (!view.locked && selected < 0) { focus = null; draw(); } }}, lobe.name.split('/').slice(-2).join('/') + ' ', h('small', {}, String(lobe.members.length)));
+    $('plate').insertBefore(lobe.node, $('tip'));
+    lobe.width = lobe.node.offsetWidth;
+  }
+}
+function placeLabels() {
+  const sides = [[], []], c = context, inset = width < 640 ? 8 : 24;
+  for (const lobe of lobes) {
+    const front = !lobe.normal || towards(...lobe.normal) > .12;
+    lobe.node.style.visibility = front ? '' : 'hidden';
+    if (!front) continue;
+    lobe.spot = project(...lobe.at); sides[lobe.spot[0] < camera.x ? 0 : 1].push(lobe);
+  }
+  sides.forEach((list, side) => {
+    list.sort((a, b) => a.spot[1] - b.spot[1]);
+    const top = width < 640 ? 112 : 72, bottom = height - (width < 640 ? 76 : 56);
+    let y = top;
+    list.forEach(lobe => { y = lobe.y = Math.max(y, lobe.spot[1] + (lobe.spot[1] - camera.y) * .5); y += 28; });
+    for (let i = list.length - 1, limit = bottom; i >= 0; i--, limit -= 28) list[i].y = Math.min(list[i].y, limit);
+    for (const lobe of list) {
+      const x = side ? width - inset - lobe.width : inset, edge = side ? x - 6 : x + lobe.width + 6;
+      lobe.node.style.transform = `translate(${Math.round(x)}px, ${Math.round(lobe.y - 12)}px)`;
+      c.beginPath(); c.moveTo(edge, lobe.y); c.lineTo(edge + (side ? -20 : 20), lobe.y); c.lineTo(lobe.spot[0], lobe.spot[1]);
+      c.globalAlpha = .55; c.strokeStyle = INK; c.lineWidth = .8; c.stroke();
+    }
+  });
+}
+
+/* ---- Firing ---- */
+function excite(index, color, force) { if (force >= energy[index]) { energy[index] = force; tint[index] = color; } }
+function send(index, color, force, hops, skip) {
+  const start = performance.now(), routes = links[index].filter(link => link !== skip).slice(0, 14);
+  for (const link of routes) if (spikes.length < 260) spikes.push({link, source: index, start: start + Math.random() * 140, color, force: force * .8, hops});
+}
+function fire(list, color, hops = 1) {
+  for (const index of list) { excite(index, color, 1); if (!still.matches && list.length <= 40) send(index, color, color === LIVE ? .35 : 1, hops); }   // only the file in use should look in use
+  draw();
+}
+let turn = null;
+function face(index) {   // turn a hidden neuron towards the reader
+  const p = place[index]; if (!p || neurons[index].kind !== 'file' || towards(p[3], p[4], p[5]) > .35) { draw(); return; }
+  spin(Math.atan2(-p[3], p[5]), Math.max(-.5, Math.min(.7, p[4] * .6)));
+}
+function spin(toYaw, toPitch, toZoom = zoom, length = 650) {
+  const y0 = yaw, p0 = pitch, z0 = zoom, start = performance.now(), delta = Math.atan2(Math.sin(toYaw - yaw), Math.cos(toYaw - yaw));
+  if (still.matches) { yaw += delta; pitch = toPitch; zoom = toZoom; draw(); return; }
+  turn = time => { const t = Math.max(0, Math.min(1, (time - start) / length)), e = 1 - (1 - t) ** 3; yaw = y0 + delta * e; pitch = p0 + (toPitch - p0) * e; zoom = z0 + (toZoom - z0) * e; if (t >= 1) turn = null; return true; };
+  draw();
+}
+
+/* ---- Panel ---- */
+const view = {locked: false, show: null};
+function panel(back, ...children) {
+  $('body').replaceChildren(...(back ? [h('button', {className: 'back', type: 'button', onclick: overview}, '← Overview')] : []), ...children.flat().filter(Boolean));
+  $('body').scrollTop = 0;
+}
+function press(lobe) { for (const item of lobes) item.node.setAttribute('aria-pressed', String(item === lobe)); }
+function row(index, detail, clamp) {
+  const neuron = neurons[index];
+  return h('li', {}, h('button', {className: 'row', type: 'button', onclick: () => select(index), onmouseenter: () => { hovered = index; draw(); }, onmouseleave: () => { hovered = -1; draw(); }},
+    mark(neuron.kind), h('div', {}, h('b', {className: clamp ? 'clamp' : ''}, neuron.label), detail ? h('span', {className: 'clamp'}, detail) : null)));
+}
+const folder = neuron => neuron.id.includes('/') ? neuron.id.slice(0, neuron.id.lastIndexOf('/')) : 'Project root';
+const list = (heading, rows) => rows.length ? [h('h3', {}, heading), h('ul', {}, rows)] : [];
+let agentFilter = '';
+function overview() {
+  selected = -1; focus = null; view.locked = false; view.show = overview; press(null); $('query').value = '';
+  const all = neurons.map((_, i) => i), of = (kind, test = () => true) => all.filter(i => neurons[i].kind === kind && test(neurons[i])).reverse();
+  const hubs = of('file').sort((a, b) => links[b].length - links[a].length || (neurons[a].id < neurons[b].id ? -1 : 1)).filter(i => links[i].length).slice(0, 6);
+  const chats = of('chat'), speakers = [...new Set(chats.map(i => neurons[i].agent))];
+  if (!speakers.includes(agentFilter)) agentFilter = '';
+  const agents = brain.agents.filter(agent => agent.connected).map(agent => agent.name), done = of('task', task => CLOSED.includes(task.status));
+  panel(false,
+    brain.project.description ? h('p', {}, brain.project.description) : null,
+    h('p', {className: 'meta'}, [plural(count('file'), 'file') + (brain.truncated ? ' (file limit reached)' : ''), plural(synapses.length, 'synapse'), agents.length ? `used by ${agents.join(', ')}` : ''].filter(Boolean).join(', ')),
+    list('Open tasks', of('task', task => !CLOSED.includes(task.status)).map(i => row(i, neurons[i].text))),
+    list('Decisions', of('decision').map(i => row(i, neurons[i].text))),
+    list('Notes', of('note').map(i => row(i, '', true))),
+    chats.length ? [h('div', {className: 'filter'}, h('h3', {}, 'Chats'), speakers.length > 1 ? h('select', {'aria-label': 'Agent', onchange: event => { agentFilter = event.target.value; overview(); }}, h('option', {value: ''}, 'All agents'), speakers.map(name => h('option', {value: name, selected: name === agentFilter}, name))) : null),
+      h('ul', {}, chats.filter(i => !agentFilter || neurons[i].agent === agentFilter).map(i => row(i, [neurons[i].agent, day(neurons[i].created)].filter(Boolean).join(', '))))] : null,
+    list('Most connected files', hubs.map(i => row(i, `${plural(links[i].length, 'connection')}, ${folder(neurons[i])}`))),
+    list('Finished tasks', done.map(i => row(i, neurons[i].text))),
+    count('file') ? null : h('p', {}, 'This brain is empty. Scan the project to grow it.'),
+    rememberForm([]));
+  draw();
+}
+function select(index) {
+  selected = index; focus = null; view.locked = true; view.show = () => select(index); press(null); hovered = -1;
+  const neuron = neurons[index], groups = {};
+  for (const link of links[index]) {
+    const [a, , kind, , times] = synapses[link], peer = other(link, index), outward = a === index;
+    const heading = neurons[peer].kind !== 'file' ? 'Memories about this' : kind === 'together' ? 'Changes together with' : kind === 'about' ? 'About these files' : outward ? 'Uses' : 'Used by';
+    (groups[heading] ||= []).push(row(peer, neurons[peer].kind !== 'file' ? KINDS[neurons[peer].kind] : kind === 'together' ? `${times} times, ${folder(neurons[peer])}` : folder(neurons[peer])));
+  }
+  const history = brain.events.filter(event => event.kind === 'commit' && event.n.includes(index)).slice(-5).reverse();
+  const facts = neuron.kind === 'file' ? [neuron.language, `${Math.max(1, Math.round(neuron.size / 1024)).toLocaleString()} KB`, neuron.modified ? `edited ${day(neuron.modified)}` : ''] : [KINDS[neuron.kind], neuron.status, neuron.agent, day(neuron.created)];
+  const message = h('p', {className: 'meta', role: 'status'});
+  const copy = h('button', {className: 'button', type: 'button', onclick: async () => { try { await navigator.clipboard.writeText('@' + neuron.id); message.textContent = 'Copied. Paste it into Claude Code to point at this file'; } catch { message.textContent = `Copy this: @${neuron.id}`; } }}, 'Copy for Claude');
+  const finish = neuron.kind === 'task' && isLive() ? h('button', {className: 'button', type: 'button', onclick: () => send_('/api/task', {id: neuron.id.split(':')[1], status: CLOSED.includes(neuron.status) ? 'pending' : 'done'}, message)}, CLOSED.includes(neuron.status) ? 'Reopen task' : 'Mark as done') : null;
+  panel(true, h('h2', {}, neuron.label), neuron.kind === 'file' ? h('p', {}, neuron.id) : null, h('p', {className: 'meta'}, facts.filter(Boolean).join(', ')),
+    neuron.text ? h('p', {}, neuron.text) : null,
+    h('div', {className: 'actions'}, neuron.kind === 'file' ? copy : null, finish), message,
+    ['Memories about this', 'About these files', 'Uses', 'Used by', 'Changes together with'].flatMap(name => list(name, groups[name] || [])),
+    history.length ? [h('h3', {}, 'Recent commits'), h('ul', {}, history.map(event => h('li', {}, h('button', {className: 'row', type: 'button', onclick: () => { $('kind').value = ''; timeline(); showEvent(brain.events.indexOf(event)); }}, h('i'), h('div', {}, h('b', {}, event.title), h('span', {}, day(event.t)))))))] : null,
+    neuron.symbols && neuron.symbols.length ? [h('h3', {}, 'Defines'), h('p', {className: 'symbols'}, neuron.symbols.join(', '))] : null,
+    neuron.kind === 'file' ? rememberForm([neuron.id]) : null);
+  face(index); fire([index], RECALL, 2);
+}
+function showLobe(lobe) {
+  selected = -1; focus = new Set(lobe.members); view.locked = true; view.show = () => showLobe(lobes.find(item => item.name === lobe.name) || lobe); press(lobe);
+  panel(true, h('h2', {}, lobe.name), h('p', {className: 'meta'}, lobe.normal ? plural(lobe.members.length, 'file') : 'What the project remembers'),
+    h('h3', {}, lobe.normal ? 'Files' : 'Memories'), h('ul', {}, lobe.members.slice(0, 200).map(i => row(i, lobe.normal ? folder(neurons[i]) : KINDS[neurons[i].kind], true))),
+    lobe.members.length > 200 ? h('p', {className: 'meta'}, `Showing the 200 most connected of ${lobe.members.length.toLocaleString()}. Recall finds the rest`) : null);
+  draw();
+}
+let asked = 0;
+async function runRecall() {
+  const query = $('query').value.trim(), ticket = ++asked;
+  if (!query) { overview(); return; }
+  let found;
+  if (isLive()) { try { found = await (await fetch('/api/recall?q=' + encodeURIComponent(query))).json(); } catch { found = null; } }
+  if (ticket !== asked) return;
+  const position = new Map(neurons.map((neuron, i) => [neuron.id, i]));
+  if (Array.isArray(found)) found = found.filter(item => position.has(item.id)).map(item => ({index: position.get(item.id), why: item.via ? `Linked to ${item.via}` : `Matches ${item.matched.join(', ')}`, direct: !item.via}));
+  else {
+    const words = query.toLowerCase().split(/\s+/);
+    found = neurons.map((neuron, index) => ({index, text: [neuron.label, neuron.id, neuron.text, ...(neuron.symbols || [])].join(' ').toLowerCase()})).map(item => ({...item, hits: words.filter(word => item.text.includes(word)).length})).filter(item => item.hits).sort((a, b) => b.hits - a.hits || links[b.index].length - links[a.index].length).slice(0, 12).map(item => ({index: item.index, why: neurons[item.index].kind === 'file' ? folder(neurons[item.index]) : KINDS[neurons[item.index].kind], direct: true}));
+  }
+  selected = -1; view.locked = true; view.show = runRecall; press(null); focus = found.length ? new Set(found.map(item => item.index)) : null;
+  panel(true, h('h2', {}, found.length ? `Recalled ${found.length}` : 'Nothing comes to mind'), found.length ? h('ul', {style: 'margin-top:8px'}, found.map(item => row(item.index, item.why, true))) : h('p', {}, 'No file or memory matches those words. Try a file name, a function or a topic.'));
+  fire(found.filter(item => item.direct).map(item => item.index), RECALL);
+}
+const isLive = () => served && brain && !brain.id;
+async function send_(url, body, message) {
+  try {
+    const response = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}), result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    await refresh(); return result;
+  } catch (error) { message.className = 'problem'; message.textContent = `Not saved: ${error.message}`; }
+}
+function rememberForm(files) {
+  if (!isLive()) return null;
+  const message = h('p', {className: 'meta', role: 'status'}), reason = h('textarea', {className: 'field', maxLength: 4000}), why = h('label', {hidden: true}, 'Reason', reason);
+  const kind = h('select', {className: 'field', onchange: () => { why.hidden = kind.value !== 'decision'; reason.required = !why.hidden; }}, h('option', {value: 'note'}, 'Note'), h('option', {value: 'decision'}, 'Decision'), h('option', {value: 'task'}, 'Task'));
+  const text = h('textarea', {className: 'field', required: true, maxLength: 4000}), save = h('button', {className: 'button primary'}, 'Remember');
+  return h('form', {onsubmit: async event => {
+    event.preventDefault(); save.disabled = true;
+    const made = await send_('/api/memory', {kind: kind.value, title: text.value, text: kind.value === 'decision' ? reason.value : '', files}, message);
+    save.disabled = false;
+    if (made) { const index = neurons.findIndex(neuron => neuron.id === `${kind.value}:${made.id}`); if (index >= 0) select(index); }
+  }}, h('h3', {}, files.length ? 'Remember something about this file' : 'Remember something'), h('label', {}, 'Kind', kind), h('label', {}, 'Memory', text), why, h('div', {}, save), message);
+}
+
+/* ---- History ---- */
+let events = [], playing = 0;
+function timeline() {
+  stop(); events = brain.events.map((event, index) => ({...event, index})).filter(event => !$('kind').value || event.kind === $('kind').value).slice(-160);
+  $('scrub').max = Math.max(0, events.length - 1); $('scrub').value = $('scrub').max; $('scrub').disabled = $('play').disabled = !events.length;
+  const svg = $('bars'), peak = Math.max(1, ...events.map(event => Math.sqrt(event.total)));
+  svg.setAttribute('viewBox', `-.35 0 ${Math.max(1, events.length) - .3} 40`);   // bars line up with the slider's stops
+  svg.replaceChildren(...events.map((event, i) => {
+    const bar = document.createElementNS('http://www.w3.org/2000/svg', 'rect'), tall = 4 + 36 * Math.sqrt(event.total) / peak, wide = Math.min(.7, events.length / 60);
+    for (const [key, value] of Object.entries({x: i - wide / 2, y: 40 - tall, width: wide, height: tall, fill: event.kind === 'commit' ? INK : event.kind === 'push' ? RECALL : '#a9b5bc'})) bar.setAttribute(key, value);
+    return bar;
+  }));
+  $('when').textContent = events.length ? `${plural(events.length, 'event')}, ${day(events[0].t)} to ${day(events[events.length - 1].t)}` : 'No history of this kind yet';
+}
+function showEvent(position) {
+  const shown = events.findIndex(event => event.index === position); if (shown < 0) return;
+  const event = events[shown]; $('scrub').value = shown;
+  selected = -1; focus = event.n.length ? new Set(event.n) : null; view.locked = true; view.show = null; press(null);
+  $('when').textContent = `${day(event.t)}: ${event.title}`; $('scrub').setAttribute('aria-valuetext', $('when').textContent);
+  const gone = event.total - event.n.length;
+  panel(true, h('h2', {}, event.title), h('p', {className: 'meta'}, `${{commit: 'Commit', scan: 'Scan', push: 'Push'}[event.kind]}, ${new Date(event.t).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'})}`), h('p', {className: 'meta'}, event.meta),
+    list(plural(event.n.length, 'file') + ' in this brain', event.n.slice(0, 100).map(i => row(i, folder(neurons[i])))),
+    event.n.length > 100 ? h('p', {className: 'meta'}, `Showing 100 of ${event.n.length.toLocaleString()}`) : null,
+    gone ? h('p', {className: 'meta', style: 'margin-top:12px'}, `Also touched ${plural(gone, 'file')} since removed or ignored`) : null,
+    event.kind === 'push' ? h('p', {className: 'meta'}, 'Pushes come from the local Git log, which can be incomplete') : null);
+  for (const index of event.n) excite(index, LIVE, 1);
+  draw();
+}
+function stop() { clearInterval(playing); playing = 0; $('play').textContent = 'Replay'; }
+$('play').onclick = () => {
+  if (playing) { stop(); return; }
+  let at = +$('scrub').value >= events.length - 1 ? 0 : +$('scrub').value;
+  const step = () => { if (at >= events.length) { stop(); return; } showEvent(events[at++].index); };
+  $('play').textContent = 'Pause'; step(); playing = setInterval(step, 1100);
+};
+$('scrub').oninput = () => { stop(); showEvent(events[+$('scrub').value].index); };
+$('kind').onchange = timeline;
+
+/* ---- Pointer and keys ---- */
+let drag = null;
+function nearest(event) {
+  const box = canvas.getBoundingClientRect(), x = event.clientX - box.left, y = event.clientY - box.top; let best = -1, distance = 18 * 18;
+  screen.forEach((s, i) => { if (s[3] <= 0) return; const d = (s[0] - x) ** 2 + (s[1] - y) ** 2; if (d < distance) { distance = d; best = i; } });
+  return best;
+}
+canvas.onpointerdown = event => { drag = {x: event.clientX, y: event.clientY, yaw, pitch, moved: false}; turn = null; canvas.setPointerCapture(event.pointerId); };
+canvas.onpointermove = event => {
+  if (drag) {
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (Math.hypot(dx, dy) > 4) { drag.moved = true; canvas.classList.add('turning'); $('tip').hidden = true; }
+    if (drag.moved) { yaw = drag.yaw + dx * .007; pitch = Math.max(-1.3, Math.min(1.4, drag.pitch + dy * .006)); draw(); }
+    return;
+  }
+  const index = nearest(event); if (index !== hovered) { hovered = index; draw(); }
+  canvas.classList.toggle('over', index >= 0); $('tip').hidden = index < 0;
+  if (index >= 0) {
+    const neuron = neurons[index], s = screen[index];
+    $('tip').replaceChildren(neuron.label.length > 120 ? neuron.label.slice(0, 119) + '…' : neuron.label, h('span', {}, `${neuron.kind === 'file' ? folder(neuron) : KINDS[neuron.kind]}, ${plural(links[index].length, 'connection')}`));
+    const left = Math.max(8, Math.min(width - $('tip').offsetWidth - 8, s[0] + 14)), top = s[1] + 14 + $('tip').offsetHeight > height ? s[1] - $('tip').offsetHeight - 12 : s[1] + 14;
+    $('tip').style.transform = `translate(${left}px, ${top}px)`;
+  }
+};
+canvas.onpointerup = event => { const clicked = drag && !drag.moved; drag = null; canvas.classList.remove('turning'); if (clicked) { stop(); const index = nearest(event); $('tip').hidden = true; if (index >= 0) select(index); else overview(); } };
+canvas.onpointercancel = () => { drag = null; canvas.classList.remove('turning'); };
+canvas.onpointerleave = () => { hovered = -1; $('tip').hidden = true; draw(); };
+const magnify = factor => { turn = null; zoom = Math.max(.6, Math.min(5, zoom * factor)); draw(); };
+canvas.addEventListener('wheel', event => { event.preventDefault(); magnify(Math.exp(-event.deltaY * .0012)); }, {passive: false});
+canvas.onkeydown = event => {
+  const move = {ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, -.1], ArrowDown: [0, .1]}[event.key];
+  if (move) { turn = null; yaw += move[0]; pitch = Math.max(-1.3, Math.min(1.4, pitch + move[1])); draw(); }
+  else if (event.key === '+' || event.key === '=') magnify(1.2); else if (event.key === '-') magnify(1 / 1.2); else return;
+  event.preventDefault();
+};
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') { stop(); overview(); }
+  else if (event.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) { event.preventDefault(); $('query').focus(); }
+});
+$('in').onclick = () => magnify(1.25); $('out').onclick = () => magnify(.8); $('reset').onclick = () => spin(HOME.yaw, HOME.pitch, 1);
+let typing = 0;
+$('query').oninput = () => { stop(); clearTimeout(typing); typing = setTimeout(runRecall, 220); };
+$('recallForm').onsubmit = event => { event.preventDefault(); clearTimeout(typing); runRecall(); };
+
+/* ---- Projects ---- */
+function fillProjects() {
+  $('project').hidden = projects.length < 2;
+  $('project').replaceChildren(...projects.map(item => h('option', {value: item.current ? '' : item.id, selected: item.current ? !brain || !brain.id : brain && brain.id === item.id}, `${item.name} (${plural(item.file_count || 0, 'file')})`)));
+}
+$('project').onchange = () => {
+  const id = $('project').value, open = data => { stop(); $('kind').value = ''; load(data); overview(); state(); fillProjects(); };
+  if (!id) { open(homeData.brain); return; }
+  if (window.BRAINS && window.BRAINS[id]) { open(window.BRAINS[id]); return; }
+  document.head.append(h('script', {src: `projects/${id}.js`, onload: () => open(window.BRAINS[id]), onerror: () => { $('status').textContent = 'That project could not be opened. Track it again to rebuild its brain'; fillProjects(); }}));
+};
+
+/* ---- Live: agents reading, editing and recalling ---- */
+let since = new Date().toISOString(), version = null, reachable = true;
+function state(text) {
+  const live = isLive() && reachable, parts = text ? [text] : live ? ['Live. Watching for agents at work'] : served && !brain.id ? ['The server has stopped. Showing the last known state'] : brain.id ? [`Saved ${day(brain.project.last_scanned)}`] : [`Saved ${day(brain.project.last_scanned)}. For the live brain run `, h('code', {}, 'python .agents/memory/memory_manager.py serve')];
+  $('status').className = 'status' + (live ? ' live' : ''); $('status').replaceChildren(h('i'), ...parts);
+}
+async function refresh() {
+  const next = await (await fetch('/api/brain')).json(); homeData = next; projects = next.projects; version = next.version;
+  if (brain.id) return;
+  const scroll = $('body').scrollTop, editing = $('body').contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName), at = view.show, chosen = selected;
+  load(next.brain, true); fillProjects();
+  if (editing || playing) return;                       // never wipe a half-written memory
+  if (chosen >= 0) { if (selected >= 0) select(selected); else overview(); } else if (at) at();
+  $('body').scrollTop = scroll;
+}
+async function listen() {
+  if (document.hidden || !isLive()) return;
+  try {
+    const news = await (await fetch('/api/activity?after=' + encodeURIComponent(since))).json(), first = !reachable; reachable = true;
+    if (version === null) version = news.version; else if (news.version !== version) await refresh();
+    const position = new Map(neurons.map((neuron, i) => [neuron.id, i]));
+    for (const event of news.events) {
+      since = event.t; const hit = event.ids.filter(id => position.has(id)).map(id => position.get(id));
+      if (hit.length) { fire(hit, event.kind === 'recall' ? RECALL : LIVE); state({read: `Reading ${neurons[hit[0]].label}`, edit: `Edited ${neurons[hit[0]].label}`, recall: `Recalled ${plural(hit.length, 'memory').replace('memorys', 'memories')}`}[event.kind]); }
+    }
+    if (first) state();
+  } catch { if (reachable) { reachable = false; state(); } }
+}
+
+/* ---- Start ---- */
+$('key').append(...[['file', INK, 'File'], ['file', QUIET, 'Quiet file'], ['decision', INK, 'Decision'], ['task', INK, 'Task'], ['note', INK, 'Note'], ['chat', INK, 'Chat'], ['file', RECALL, 'Recalled'], ['file', LIVE, 'In use or changed']].map(([kind, color, text]) => h('span', {}, mark(kind, color), text)));
+function fit() {
+  const box = $('plate').getBoundingClientRect(), ratio = Math.min(2, devicePixelRatio || 1); width = box.width; height = box.height;
+  canvas.width = width * ratio; canvas.height = height * ratio; context.setTransform(ratio, 0, 0, ratio, 0, 0); for (const lobe of lobes) lobe.width = lobe.node.offsetWidth; draw();
+}
+fit(); new ResizeObserver(fit).observe($('plate'));
+if (EMBEDDED) {
+  if (!still.matches) yaw = HOME.yaw - 1.1;
+  load(EMBEDDED.brain); fillProjects(); overview(); state(); spin(HOME.yaw, HOME.pitch, 1, 1400);
+  if (served) setInterval(listen, 1500);
+}
+</script>
+</body>
+</html>

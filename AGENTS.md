@@ -1,6 +1,6 @@
 # Agent Memory Instructions
 
-Before broad repository exploration, read `.agents/memory/context.md`. Query `python .agents/memory/memory_manager.py related "path/to/file"` to locate connected files, then inspect only source relevant to the task. Always verify relevant source before editing.
+Unless a project memory briefing is already in your context, read `.agents/memory/context.md` before broad repository exploration. Run `python .agents/memory/memory_manager.py recall "topic"` to find relevant files and decisions, and `related "path/to/file"` to see what a file connects to. Always verify relevant source before editing.
 
 After meaningful changes, run `python .agents/memory/memory_manager.py scan`.
 

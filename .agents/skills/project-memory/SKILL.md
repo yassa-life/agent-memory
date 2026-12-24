@@ -13,15 +13,16 @@ Use this skill to reuse repository structure, file relationships, decisions, tas
    ```bash
    python .agents/memory/memory_manager.py scan
    ```
-2. **Query relationships** before exploring broadly:
+2. **Recall and follow relationships** before exploring broadly:
    ```bash
+   python .agents/memory/memory_manager.py recall "topic"
    python .agents/memory/memory_manager.py related "path/to/file"
    ```
 3. **Work narrowly**: Inspect the requested file and its relevant neighbors. Memory is a map, not proof that source code is unchanged.
 4. **Refresh after meaningful changes** with the scan command above.
 5. **Log durable architectural decisions**:
    ```bash
-   python .agents/memory/memory_manager.py log-decision "Title" "Rationale"
+   python .agents/memory/memory_manager.py log-decision "Title" "Rationale" --files path/to/file
    ```
 6. **Track follow-up work**:
    ```bash
@@ -29,6 +30,6 @@ Use this skill to reuse repository structure, file relationships, decisions, tas
     python .agents/memory/memory_manager.py update-task 1 done
    ```
 7. **Record a durable fact** with `python .agents/memory/memory_manager.py note "Fact"`.
-8. **View the dashboard**: Open `.agents/memory/visualizer.html`, or run `python .agents/memory/memory_manager.py serve`.
+8. **View the brain**: Run `python .agents/memory/memory_manager.py serve`, or open the saved `.agents/memory/visualizer.html`.
 
 Never store secrets, credentials, personal chat transcripts, or generated build directories in project memory.

@@ -1,170 +1,96 @@
 # Agent Memory
 
-Agent Memory is a local-first memory and relationship layer for AI coding agents. It works with Codex, Antigravity, Gemini, Claude, Cursor, GitHub Copilot, Windsurf, Hermes, and generic agents instead of belonging to one model or vendor.
+A project brain for coding agents. It runs on your computer, needs only Python 3.10 or later, and works best with Claude Code. Codex, Antigravity, Gemini, Cursor, Copilot, Windsurf, Hermes and any other agent that can run a command can use it too.
 
-Every project file becomes a node. Project-local imports, includes, assets, and document links become edges. Agents can query a file's immediate neighborhood instead of recursively exploring the repository and spending context tokens on unrelated code.
+- **Neurons** are your files, plus the decisions, tasks, notes and chat summaries you keep.
+- **Synapses** are imports, includes, assets, links and quoted paths. Files that are repeatedly committed or used together grow learned synapses.
+- **Recall** wakes the neurons that match a topic and lets the activation spread to their neighbours, so an agent gets a short list of relevant files and decisions instead of searching the whole repository.
 
-## Why it reduces token usage
+Memory says where to look. The source code stays the authority.
 
-Traditional coding-agent sessions repeatedly rediscover the same repository structure. Agent Memory creates two efficient access paths:
-
-- `.agents/memory/context.md` gives a compact project map, entrypoints, decisions, tasks, and graph statistics.
-- `related <file>` returns only the files connected to the current source file.
-
-The source code remains authoritative. Memory tells the agent where to look; it does not replace reading the relevant implementation.
-
-## Core capabilities
-
-### File relationship graph
-
-- One node per indexed file.
-- Edges for Python imports, JavaScript/TypeScript imports and requires, Java/Kotlin imports, C/C++ includes, HTML assets, CSS imports, and Markdown links.
-- Content hashes detect real edits without storing source text.
-- Collision-free offline SVG visualization with search, file details, drag-to-pan, wheel/button zoom, fit, and full-screen controls.
-- Focused relationship queries up to three levels deep.
-
-### Any-agent integration
-
-Enable memory instructions for a supported agent:
+## See the brain
 
 ```text
-python .agents/memory/memory_manager.py enable-agent codex
-python .agents/memory/memory_manager.py enable-agent antigravity
-python .agents/memory/memory_manager.py enable-agent gemini
+python .agents/memory/memory_manager.py serve
+```
+
+Open `http://localhost:28492`. Folders are lobes of the cortex and memories sit in the hippocampus.
+
+- Drag, or use the arrow keys, to turn it. Scroll to zoom.
+- Click a neuron to fire it and see its connections, commits and memories.
+- Type in the recall box (`/`) to see what the agent would recall.
+- Drag the timeline, or press Replay, to watch the project's history light up.
+- Add notes, decisions and tasks, and finish tasks, from the panel.
+- While an agent works with the Claude Code hooks on, the files it reads and edits fire in orange and what it recalls fires in blue.
+
+`.agents/memory/visualizer.html` is the same page as a saved snapshot. It opens without a server, but cannot save or show live work.
+
+## Claude Code
+
+```text
 python .agents/memory/memory_manager.py enable-agent claude
-python .agents/memory/memory_manager.py enable-agent cursor
-python .agents/memory/memory_manager.py enable-agent copilot
-python .agents/memory/memory_manager.py enable-agent windsurf
-python .agents/memory/memory_manager.py enable-agent hermes
 ```
 
-The command creates or safely appends to that agent's normal instruction file. Existing instructions are preserved.
+This adds four hooks to `.claude/settings.json` and leaves your other settings alone:
 
-Connect an agent that is not in the built-in list:
+| Hook | What it does |
+| --- | --- |
+| `SessionStart` | Rescans, then gives Claude a briefing: map, notes, decisions, open tasks, recent commits. It is capped at 9,000 characters |
+| `UserPromptSubmit` | Recalls up to five files or memories that clearly match the prompt. It adds nothing when none do |
+| `PostToolUse` | Notes which file was read or edited, in the background |
+| `Stop` | Rescans in the background |
 
-```text
-python .agents/memory/memory_manager.py register-agent "My Agent" --instructions ".my-agent/instructions.md"
-```
-
-### Detailed activity history
-
-Each meaningful scan records added, changed, and removed files with a timestamp. The dashboard combines those edits with local Git commit details and locally detectable push reflog events. Filter by activity type or date, then expand a row only when its file list is needed. Git does not keep a permanent authoritative push log, so push history is clearly marked as potentially incomplete.
-
-### Project and chat catalogue
-
-Track another initialized project:
-
-```text
-python .agents/memory/memory_manager.py track-project D:\path\to\project
-```
-
-The command embeds a metadata-only snapshot in the current dashboard. Use the **Project** selector below the dashboard metrics to switch its graph, history, tasks, decisions, agents, and chats. Re-run `track-project` when the other project's memory changes.
-
-Synchronize many projects from a local integration manifest, such as a Codex project export:
-
-```text
-python .agents/memory/memory_manager.py sync-projects .agents/memory/codex_projects.local.json
-```
-
-Duplicate paths are removed automatically. Projects that have not initialized Agent Memory still appear in the selector with an empty-state snapshot. Local manifests and generated dashboards are Git-ignored because they contain machine-specific paths.
-
-Deep-scan every imported project and generate a complete file graph, dated snapshot, and standalone dashboard for each one:
-
-```text
-python .agents/memory/memory_manager.py sync-projects .agents/memory/codex_projects.local.json --scan
-```
-
-The scan is read-only for the imported projects. Results are stored centrally under `.agents/memory/projects/`; it does not install or write Agent Memory files into those repositories.
-
-Import chat metadata with an explicit summary:
-
-```text
-python .agents/memory/memory_manager.py import-chat chat.jsonl --agent Claude --title "Architecture discussion" --summary "Selected the service boundary"
-```
-
-Transcript text is not copied into memory or the dashboard. Agent Memory stores the title, agent, explicit summary, source path, size, line count, and dates. It never silently scans private chat folders.
-
-Use the dashboard's **AI agent** selector to change the active agent context and filter the agent/chat catalog. Every project lists all supported agents, labels them as connected or available, and preserves the selected agent while moving between project dashboards. Project files and Git activity remain project-wide because those records cannot be reliably attributed to one AI agent.
-
-To opt in to local Codex chat discovery for the current project:
-
-```text
-python .agents/memory/memory_manager.py sync-codex-chats
-```
-
-Agent Memory checks the local Codex session index and session headers, then matches sessions using their recorded project working directory. It stores metadata plus a compact handoff built from the latest completed-turn outcomes. User messages, reasoning, tool logs, and raw transcript bodies are not copied. Common secret patterns are redacted, handoffs are size-capped, and only the three newest handoffs enter `context.md` to control token use. The dashboard keeps the full compact handoff collapsed until requested. The detected Codex home is saved as a local memory setting so later scans refresh the count and handoffs. Use `--codex-home D:\path\to\.codex` when the data directory is customized. Local Codex storage is an implementation detail rather than a documented stable OpenAI interface, so the path remains configurable.
+Claude can also run `recall`, `related` and the commands below by itself. To disconnect it, delete those hooks from `.claude/settings.json`.
 
 ## Install into a project
-
-From this repository:
 
 ```text
 python install_project_memory.py D:\path\to\project
 ```
 
-The installer copies the engine, relationship graph builder, dashboard, skill, rule, and safe default instructions. It performs the first scan without replacing an existing hook configuration.
+This copies the engine, scans the project, connects Claude, Codex and Gemini, and keeps generated memory out of Git. Existing hook files and instructions are preserved.
 
-## Everyday commands
+## Commands
 
-Create or refresh memory:
+Run each with `python .agents/memory/memory_manager.py`:
+
+| Command | Purpose |
+| --- | --- |
+| `scan [--full] [--name N] [--description D]` | Refresh the brain. Unchanged files are not read again |
+| `recall "topic" [--limit 8]` | Find files and memories about something |
+| `related path/to/file [--depth 1-3] [--json]` | Show what a file uses, what uses it, and what changes with it |
+| `log-decision "title" "reason" [--files a b]` | Keep a decision |
+| `add-task "title" [category] [--files a b]`, `update-task 1 done` | Keep and finish work |
+| `note "fact" [--files a b]` | Keep a stable fact |
+| `context`, `status` | Print the briefing or a summary |
+| `doctor [--repair] [--json]` | Check the store. Repair backs it up first |
+| `enable-agent NAME`, `register-agent "Name" --instructions path` | Connect an agent |
+| `import-chat file --agent A --title T --summary S` | Keep a chat's details and your summary, never its text |
+| `sync-codex-chats [--codex-home path]` | Opt in to short handoffs from local Codex chats |
+| `track-project path`, `sync-projects manifest.json` | Add other projects to the page's project menu. They are only read |
+| `serve [--port 28492]` | Open the live brain |
+
+## What is stored
+
+Everything is in `.agents/memory/` and generated files are ignored by Git:
+
+- `memory.json`: file paths, sizes, hashes, names of functions and classes, references, commit subjects, and the memories you add
+- `context.md`: the briefing
+- `activity.jsonl`: which files an agent read, edited or recalled, and when. Prompts are never written
+- `visualizer.html` and `projects/`: the saved pages
+
+File contents are read to find names and references, then discarded. Nothing is uploaded. The server answers only this computer and refuses requests from other websites. Codex handoffs have common secret patterns removed and are kept even after Codex deletes the session. Do not put secrets in notes, decisions, tasks or summaries.
+
+In a Git repository the brain follows Git's ignore rules. Add more exclusions to `.memoryignore`. Dependencies, build output and compiled files are always left out.
+
+## Limits
+
+- `@/` and `~/` imports are assumed to mean the package folder or its `src` folder. Other `tsconfig` path aliases are not read.
+- Imports are not resolved for Go, Rust, C#, PHP, Ruby or Swift, though their functions and classes can be recalled.
+- Push history comes from the local reflog and can be incomplete.
+
+## Tests
 
 ```text
-python .agents/memory/memory_manager.py scan --name "My Project" --description "What this project does"
+python -m unittest discover -s tests
 ```
-
-Scans are incremental after the first run: unchanged files reuse their content signatures and relationship edges. Force a complete rehash and graph rebuild when troubleshooting:
-
-```text
-python .agents/memory/memory_manager.py scan --full
-```
-
-Load compact context:
-
-```text
-python .agents/memory/memory_manager.py context
-```
-
-Ask what is connected to a file:
-
-```text
-python .agents/memory/memory_manager.py related "src/services/auth.ts"
-python .agents/memory/memory_manager.py related "src/services/auth.ts" --depth 2
-```
-
-Keep durable project knowledge:
-
-```text
-python .agents/memory/memory_manager.py log-decision "Use PostgreSQL" "Relational reporting and transactions are required"
-python .agents/memory/memory_manager.py add-task "Add rollback test" "Database"
-python .agents/memory/memory_manager.py update-task 1 done
-python .agents/memory/memory_manager.py note "Production deploys from main"
-```
-
-View status or run the dashboard:
-
-```text
-python .agents/memory/memory_manager.py status
-python .agents/memory/memory_manager.py doctor
-python .agents/memory/memory_manager.py doctor --repair
-python .agents/memory/memory_manager.py serve
-```
-
-`doctor` reports incompatible schemas, missing memory structure, invalid graph edges, and unavailable tracked project or chat-source paths. `--repair` only fixes recoverable structure problems and writes `memory.json.bak` before changing the store.
-
-Open `http://localhost:28492` after starting the server. It binds only to the local computer. The generated dashboard also works directly from `.agents/memory/visualizer.html`.
-
-## Generated memory
-
-- `.agents/memory/memory.json` — schema v4 data store with nodes, edges, incremental scan metadata, history, agents, projects, chats, tasks, decisions, and notes.
-- `.agents/memory/context.md` — compact agent-first context.
-- `.agents/memory/visualizer.html` — self-contained visual dashboard.
-
-## Privacy
-
-Agent Memory stores file paths, metadata, content hashes, resolved relationships, and information explicitly added through commands. It does not store file contents. It does not upload data. It does not automatically collect conversations. Do not place secrets or credentials in notes, decisions, task names, or chat summaries.
-
-Add project-specific exclusions to `.memoryignore` using common `.gitignore`-style patterns. Dependencies, build output, caches, VCS directories, and generated memory artifacts are excluded automatically.
-
-## Requirements
-
-Python 3.10 or later. No third-party packages, hosted database, JavaScript framework, or CDN is required.
