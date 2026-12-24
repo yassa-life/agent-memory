@@ -20,6 +20,7 @@ from typing import Any, Iterable
 ACTIVITY_FILE = "activity.jsonl"
 ACTIVITY_LIMIT = 2000
 HALF_LIFE_DAYS = 14
+CLAUDE_MEMORY = "claude-memory"  # discovery_source of notes Claude Code keeps itself
 MAX_LOBES = 9
 CLOSED = {"done", "completed", "cancelled"}
 STOP_WORDS = set("""
@@ -146,7 +147,7 @@ def build_brain(data: dict[str, Any], activity: list[dict[str, Any]] | None = No
     memories = [("decision", item, item.get("title", ""), item.get("rationale", "")) for item in data.get("decisions", [])]
     memories += [("task", item, item.get("title", ""), item.get("category", "")) for item in data.get("tasks", [])]
     memories += [("note", item, item.get("text", ""), "") for item in data.get("notes", [])]
-    memories += [("chat", item, item.get("title", ""), item.get("handoff") or item.get("summary", "")) for item in data.get("chats", []) if is_conversation(item)]
+    memories += [("note" if item.get("discovery_source") == CLAUDE_MEMORY else "chat", item, item.get("title", ""), item.get("handoff") or item.get("summary", "")) for item in data.get("chats", []) if is_conversation(item)]
     known = {item["path"] for item in files}
     names: dict[str, list[str]] = {}
     for path in known: names.setdefault(posixpath.basename(path), []).append(path)
@@ -182,7 +183,12 @@ def build_brain(data: dict[str, Any], activity: list[dict[str, Any]] | None = No
 
 # ---- Recall ---------------------------------------------------------------
 
-def recall(brain: dict[str, Any], query: str, limit: int = 8) -> list[dict[str, Any]]:
+def from_source(neuron: dict[str, Any], source: str) -> bool:
+    """Match the agent a memory came from. Memories kept in this project itself come from "project"."""
+    return not source or (neuron["kind"] != "file" and (neuron.get("agent") or "project").lower() == source.lower())
+
+
+def recall(brain: dict[str, Any], query: str, limit: int = 8, source: str = "") -> list[dict[str, Any]]:
     """Rank neurons by how well they match, plus what spreads to them from their neighbours."""
     neurons = brain["neurons"]
     index: dict[str, dict[int, float]] = {}
@@ -232,7 +238,7 @@ def recall(brain: dict[str, Any], query: str, limit: int = 8) -> list[dict[str, 
                 spread[other] += passed
         total.update(spread)
         wave = dict(spread)
-    ranked = sorted(total, key=lambda position: (-total[position] * (1 + 0.3 * neurons[position]["heat"]), neurons[position]["id"]))
+    ranked = sorted((position for position in total if from_source(neurons[position], source)), key=lambda position: (-total[position] * (1 + 0.3 * neurons[position]["heat"]), neurons[position]["id"]))
     return [{
         **neurons[position], "score": round(total[position], 2), "matched": matched.get(position, []), "via": via.get(position, ""),
         "sure": len(matched.get(position, [])) >= max(1 if position in named else 2, len(words) * 0.15),
@@ -248,7 +254,7 @@ def describe(item: dict[str, Any], width: int = 160) -> str:
     else:
         status = f" [{item['status']}]" if item.get("status") else ""
         body = re.sub(r"\s+", " ", f"{item['label']}: {item['text']}" if item.get("text") else item["label"])
-        line = f"{item['kind']} #{item['id'].split(':', 1)[1]}{status} {body}" if item["kind"] != "chat" else f"chat ({item['agent']}) {body}"
+        line = f"{item['kind']} #{item['id'].split(':', 1)[1]}{status} {body}" if not item.get("agent") else f"{item['kind']} ({item['agent']}) {body}"
     line = line if len(line) <= width else line[:width].rstrip() + "…"
     return line + (f" (linked to `{item['via']}`)" if item.get("via") else "")
 

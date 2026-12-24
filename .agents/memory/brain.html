@@ -508,22 +508,25 @@ function row(index, detail, clamp) {
 }
 const folder = neuron => neuron.id.includes('/') ? neuron.id.slice(0, neuron.id.lastIndexOf('/')) : 'Project root';
 const list = (heading, rows) => rows.length ? [h('h3', {}, heading), h('ul', {}, rows)] : [];
-let agentFilter = '';
+let sourceFilter = '';
+const source = neuron => neuron.agent || 'project', sourceName = name => name === 'project' ? 'This project' : name;
+const fromSource = i => !sourceFilter || (neurons[i].kind !== 'file' && source(neurons[i]) === sourceFilter);
 function overview() {
-  selected = -1; focus = null; view.locked = false; view.show = overview; press(null); $('query').value = '';
-  const all = neurons.map((_, i) => i), of = (kind, test = () => true) => all.filter(i => neurons[i].kind === kind && test(neurons[i])).reverse();
+  const sources = [...new Set(neurons.filter(neuron => neuron.kind !== 'file').map(source))].sort();
+  if (!sources.includes(sourceFilter)) sourceFilter = '';
+  const all = neurons.map((_, i) => i).filter(fromSource);
+  selected = -1; focus = sourceFilter ? new Set(all) : null; view.locked = false; view.show = overview; press(null); $('query').value = '';
+  const of = (kind, test = () => true) => all.filter(i => neurons[i].kind === kind && test(neurons[i])).reverse();
   const hubs = of('file').sort((a, b) => links[b].length - links[a].length || (neurons[a].id < neurons[b].id ? -1 : 1)).filter(i => links[i].length).slice(0, 6);
-  const chats = of('chat'), speakers = [...new Set(chats.map(i => neurons[i].agent))];
-  if (!speakers.includes(agentFilter)) agentFilter = '';
   const agents = brain.agents.filter(agent => agent.connected).map(agent => agent.name), done = of('task', task => CLOSED.includes(task.status));
   panel(false,
     brain.project.description ? h('p', {}, brain.project.description) : null,
     h('p', {className: 'meta'}, [plural(count('file'), 'file') + (brain.truncated ? ' (file limit reached)' : ''), plural(synapses.length, 'synapse'), agents.length ? `used by ${agents.join(', ')}` : ''].filter(Boolean).join(', ')),
+    sources.length > 1 ? h('div', {className: 'filter'}, h('h3', {}, 'Memories from'), h('select', {'aria-label': 'Memories from', onchange: event => { sourceFilter = event.target.value; overview(); }}, h('option', {value: ''}, 'All sources'), sources.map(name => h('option', {value: name, selected: name === sourceFilter}, sourceName(name))))) : null,
     list('Open tasks', of('task', task => !CLOSED.includes(task.status)).map(i => row(i, neurons[i].text))),
     list('Decisions', of('decision').map(i => row(i, neurons[i].text))),
-    list('Notes', of('note').map(i => row(i, '', true))),
-    chats.length ? [h('div', {className: 'filter'}, h('h3', {}, 'Chats'), speakers.length > 1 ? h('select', {'aria-label': 'Agent', onchange: event => { agentFilter = event.target.value; overview(); }}, h('option', {value: ''}, 'All agents'), speakers.map(name => h('option', {value: name, selected: name === agentFilter}, name))) : null),
-      h('ul', {}, chats.filter(i => !agentFilter || neurons[i].agent === agentFilter).map(i => row(i, [neurons[i].agent, day(neurons[i].created)].filter(Boolean).join(', '))))] : null,
+    list('Notes', of('note').map(i => row(i, [neurons[i].agent, neurons[i].text].filter(Boolean).join(': '), true))),
+    list('Chats', of('chat').map(i => row(i, [neurons[i].agent, day(neurons[i].created)].filter(Boolean).join(', ')))),
     list('Most connected files', hubs.map(i => row(i, `${plural(links[i].length, 'connection')}, ${folder(neurons[i])}`))),
     list('Finished tasks', done.map(i => row(i, neurons[i].text))),
     count('file') ? null : h('p', {}, 'This brain is empty. Scan the project to grow it.'),
@@ -564,16 +567,16 @@ async function runRecall() {
   const query = $('query').value.trim(), ticket = ++asked;
   if (!query) { overview(); return; }
   let found;
-  if (isLive()) { try { found = await (await fetch('/api/recall?q=' + encodeURIComponent(query))).json(); } catch { found = null; } }
+  if (isLive()) { try { found = await (await fetch('/api/recall?q=' + encodeURIComponent(query) + '&from=' + encodeURIComponent(sourceFilter))).json(); } catch { found = null; } }
   if (ticket !== asked) return;
   const position = new Map(neurons.map((neuron, i) => [neuron.id, i]));
   if (Array.isArray(found)) found = found.filter(item => position.has(item.id)).map(item => ({index: position.get(item.id), why: item.via ? `Linked to ${item.via}` : `Matches ${item.matched.join(', ')}`, direct: !item.via}));
   else {
     const words = query.toLowerCase().split(/\s+/);
-    found = neurons.map((neuron, index) => ({index, text: [neuron.label, neuron.id, neuron.text, ...(neuron.symbols || [])].join(' ').toLowerCase()})).map(item => ({...item, hits: words.filter(word => item.text.includes(word)).length})).filter(item => item.hits).sort((a, b) => b.hits - a.hits || links[b.index].length - links[a.index].length).slice(0, 12).map(item => ({index: item.index, why: neurons[item.index].kind === 'file' ? folder(neurons[item.index]) : KINDS[neurons[item.index].kind], direct: true}));
+    found = neurons.map((neuron, index) => ({index, text: [neuron.label, neuron.id, neuron.text, ...(neuron.symbols || [])].join(' ').toLowerCase()})).map(item => ({...item, hits: words.filter(word => item.text.includes(word)).length})).filter(item => item.hits && fromSource(item.index)).sort((a, b) => b.hits - a.hits || links[b.index].length - links[a.index].length).slice(0, 12).map(item => ({index: item.index, why: neurons[item.index].kind === 'file' ? folder(neurons[item.index]) : KINDS[neurons[item.index].kind], direct: true}));
   }
   selected = -1; view.locked = true; view.show = runRecall; press(null); focus = found.length ? new Set(found.map(item => item.index)) : null;
-  panel(true, h('h2', {}, found.length ? `Recalled ${found.length}` : 'Nothing comes to mind'), found.length ? h('ul', {style: 'margin-top:8px'}, found.map(item => row(item.index, item.why, true))) : h('p', {}, 'No file or memory matches those words. Try a file name, a function or a topic.'));
+  panel(true, h('h2', {}, (found.length ? `Recalled ${found.length}` : 'Nothing comes to mind') + (sourceFilter ? ` from ${sourceName(sourceFilter)}` : '')), found.length ? h('ul', {style: 'margin-top:8px'}, found.map(item => row(item.index, item.why, true))) : h('p', {}, 'No file or memory matches those words. Try a file name, a function or a topic.'));
   fire(found.filter(item => item.direct).map(item => item.index), RECALL);
 }
 const isLive = () => served && brain && !brain.id;

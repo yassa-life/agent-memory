@@ -70,7 +70,7 @@ def make_handler(root: Path, port: int) -> type[BaseHTTPRequestHandler]:
             elif url.path == "/api/brain": self.reply(200, self.payload())
             elif url.path == "/api/activity": self.reply(200, {"events": read_activity(directory, query.get("after", ""))[-50:], "version": str(self.version())})
             elif url.path == "/api/recall":
-                found = recall(memory.live_brain(root), query.get("q", "")[:MAX_TEXT], 12)
+                found = recall(memory.live_brain(root), query.get("q", "")[:MAX_TEXT], 12, query.get("from", ""))
                 self.reply(200, [{key: item[key] for key in ("id", "score", "matched", "via")} for item in found])
             elif project and (directory / "projects" / f"{project[1]}.js").exists():
                 self.reply(200, (directory / "projects" / f"{project[1]}.js").read_text(encoding="utf-8"), "text/javascript")

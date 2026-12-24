@@ -19,7 +19,7 @@ MEMORY_DIR = Path(__file__).resolve().parent
 if str(MEMORY_DIR) not in sys.path:
     sys.path.insert(0, str(MEMORY_DIR))
 
-from brain import CLOSED, build_brain, describe, is_conversation, log_activity, read_activity, recall, render_page, trim_activity, view_payload
+from brain import CLAUDE_MEMORY, CLOSED, build_brain, describe, is_conversation, log_activity, read_activity, recall, render_page, trim_activity, view_payload
 from relation_graph import build_graph, scan_files
 
 SCHEMA_VERSION = 5
@@ -374,9 +374,91 @@ def discover_codex_chats(root: Path, codex_home: Path | None = None) -> list[dic
 
 
 def merge_discovered_chats(existing: list[dict[str, Any]], discovered: list[dict[str, Any]], source: str) -> list[dict[str, Any]]:
-    """Refresh known chats and keep the rest: Codex deletes old sessions, so this may be the only copy."""
+    """Refresh known chats and keep the rest: agents delete old sessions, so this may be the only copy."""
     fresh = {item["id"] for item in discovered}
     return [item for item in existing if item.get("discovery_source") != source or item.get("id") not in fresh] + discovered
+
+
+# ---- Claude sessions and memory -------------------------------------------
+
+def default_claude_home() -> Path:
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(configured).expanduser() if configured else Path.home() / ".claude"
+
+
+def read_claude_session(source: Path) -> tuple[str, str, list[str]]:
+    """Return a session's folder, its title and the final message of each completed turn."""
+    cwd, title, messages = "", "", []
+    try:
+        with source.open("r", encoding="utf-8", errors="ignore") as handle:
+            for line in handle:
+                if '"end_turn"' not in line and '-title"' not in line and (cwd or '"cwd"' not in line): continue
+                try: record = json.loads(line)
+                except json.JSONDecodeError: continue
+                if not isinstance(record, dict): continue
+                cwd = cwd or str(record.get("cwd") or "")
+                title = str(record.get("customTitle") or record.get("aiTitle") or title)
+                message = record.get("message")
+                if record.get("type") != "assistant" or record.get("isSidechain") or not isinstance(message, dict) or message.get("stop_reason") != "end_turn": continue
+                blocks = message.get("content")
+                text = " ".join(str(block.get("text", "")) for block in blocks if isinstance(block, dict) and block.get("type") == "text") if isinstance(blocks, list) else ""
+                if text.strip(): messages.append(text)
+    except OSError: pass
+    return cwd, title, messages
+
+
+def discover_claude_sessions(root: Path, folder: Path, known: Iterable[dict[str, Any]] = ()) -> list[dict[str, Any]]:
+    """Keep a redacted, size-capped handoff per session. Unchanged sessions are not read again."""
+    previous = {item.get("id"): item for item in known}
+    discovered: list[dict[str, Any]] = []
+    for source in folder.glob("*.jsonl"):
+        try: modified = datetime.fromtimestamp(source.stat().st_mtime, timezone.utc).isoformat()
+        except OSError: continue
+        chat = previous.get(f"claude-{source.stem}")
+        if chat and chat.get("updated_at") == modified:
+            discovered.append(chat)
+            continue
+        cwd, title, messages = read_claude_session(source)
+        handoff = compact_codex_handoff(messages)
+        if not handoff or not _path_is_within(cwd, root): continue
+        discovered.append({
+            "id": f"claude-{source.stem}", "session_id": source.stem, "agent": "Claude", "title": title or f"Claude chat {source.stem[:8]}",
+            "summary": "Claude session recorded in this project's folder.", "source": str(source), "project_path": cwd,
+            "created_at": modified, "updated_at": modified, "imported_at": now_iso(), "discovery_source": "claude-local-sessions",
+            "transcript_stored": False, "handoff": handoff, "handoff_source": "claude-end-turn",
+        })
+    return sorted(discovered, key=lambda item: str(item["updated_at"]), reverse=True)
+
+
+def _unquote(value: str) -> str:
+    try: return str(json.loads(value)) if value.startswith('"') else value.strip("'")
+    except ValueError: return value.strip('"')
+
+
+def read_claude_memory(folder: Path) -> list[dict[str, Any]]:
+    """Read the notes Claude Code saved about this project. MEMORY.md only indexes them."""
+    records: list[dict[str, Any]] = []
+    for source in sorted(folder.glob("*.md")):
+        if source.name == "MEMORY.md": continue
+        try:
+            text, modified = source.read_text(encoding="utf-8", errors="ignore"), datetime.fromtimestamp(source.stat().st_mtime, timezone.utc).isoformat()
+        except OSError: continue
+        head, body = text[3:].split("\n---", 1) if text.startswith("---") and "\n---" in text[3:] else ("", text)
+        fields = {key: _unquote(value) for key, value in re.findall(r"(?m)^(name|description):[ \t]*(.+?)[ \t]*$", head)}
+        description = fields.get("description", "")
+        records.append({
+            "id": f"claude-memory-{source.stem}", "agent": "Claude", "title": fields.get("name") or source.stem, "summary": compact_codex_handoff([description or body]),
+            "handoff": compact_codex_handoff([description, body]), "source": str(source), "created_at": modified, "updated_at": modified, "discovery_source": CLAUDE_MEMORY,
+        })
+    return records
+
+
+def merge_claude(root: Path, data: dict[str, Any], home: Path) -> None:
+    # shortcut: Claude shortens and hashes very long folder names, match on the recorded cwd if such a project appears
+    folder = home / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(root.resolve()))
+    data["chats"] = merge_discovered_chats(data["chats"], discover_claude_sessions(root, folder, data["chats"]), "claude-local-sessions")
+    if (folder / "memory").is_dir():  # a note Claude deleted was wrong or outdated, so it goes here too
+        data["chats"] = [item for item in data["chats"] if item.get("discovery_source") != CLAUDE_MEMORY] + read_claude_memory(folder / "memory")
 
 
 # ---- Schema ---------------------------------------------------------------
@@ -488,6 +570,8 @@ def build_memory(root: Path, old: dict[str, Any], max_files: int = 5000, full_sc
     codex = data["chat_sources"].get("codex", {})
     if codex.get("enabled"):
         data["chats"] = merge_discovered_chats(data["chats"], discover_codex_chats(root, Path(codex.get("path") or default_codex_home())), "codex-local-metadata")
+    claude = data["chat_sources"].get("claude", {})
+    if claude.get("enabled"): merge_claude(root, data, Path(claude.get("path") or default_claude_home()))
     data["summary"] = {
         "file_count": len(files), "total_bytes": sum(item["size_bytes"] for item in files), "scan_truncated": truncated,
         "edge_count": data["graph"]["summary"]["edge_count"], "connected_files": data["graph"]["summary"]["connected_files"],
@@ -626,6 +710,16 @@ def sync_codex_chats(root: Path, codex_home: Path | None = None) -> list[dict[st
     return edit_memory(root, change)
 
 
+def sync_claude(root: Path, claude_home: Path | None = None) -> list[dict[str, Any]]:
+    home = (claude_home or default_claude_home()).expanduser().resolve()
+
+    def change(data: dict[str, Any]) -> list[dict[str, Any]]:
+        data["chat_sources"]["claude"] = {"enabled": True, "path": str(home), "mode": "memory-and-handoffs", "synced_at": now_iso()}
+        merge_claude(root, data, home)
+        return [item for item in data["chats"] if item.get("discovery_source") in {CLAUDE_MEMORY, "claude-local-sessions"}]
+    return edit_memory(root, change)
+
+
 # ---- Other projects -------------------------------------------------------
 
 def track_projects(root: Path, entries: list[dict[str, Any]], max_files: int = 5000) -> list[dict[str, Any]]:
@@ -663,8 +757,11 @@ def _one_line(value: Any, width: int) -> str:
     return text if len(text) <= width else text[:width].rsplit(" ", 1)[0] + "…"
 
 
-def render_context(data: dict[str, Any]) -> str:
-    """The session briefing. Every line costs tokens in every session, so keep only what guides work."""
+def render_context(data: dict[str, Any], for_claude: bool = False) -> str:
+    """The session briefing. Every line costs tokens in every session, so keep only what guides work.
+
+    Claude Code already loads its own memory and the recent commits, so its briefing leaves them out.
+    """
     project, brain = data["project"], build_brain(data)
     files = [neuron for neuron in brain["neurons"] if neuron["kind"] == "file"]
     degree: dict[str, float] = {}
@@ -684,12 +781,15 @@ def render_context(data: dict[str, Any]) -> str:
     lines.append("")
 
     chats = sorted((item for item in data["chats"] if is_conversation(item)), key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""), reverse=True)
+    notes = [item for item in chats if item.get("discovery_source") == CLAUDE_MEMORY]
+    talks = list({item.get("title"): item for item in reversed(chats) if item not in notes}.values())[::-1]  # the newest chat per title
     sections = (
         ("Notes", [f"- {item.get('text', '')}" for item in data["notes"][-20:]]),
+        ("Claude's memory", [] if for_claude else [f"- **{item['title']}**: {_one_line(item.get('summary'), 160)}" for item in notes[:15]]),
         ("Decisions", [f"- #{item['id']} **{item.get('title', '')}**: {_one_line(item.get('rationale'), 240)}" for item in data["decisions"][-15:]]),
         ("Open tasks", [f"- #{item['id']} [{item.get('status', 'pending')}] {item.get('title', '')}" for item in data["tasks"] if item.get("status") not in CLOSED][-15:]),
-        ("Recent commits", [f"- {item['date'][:10]} {_one_line(item['subject'], 100)}" for item in data["git"]["commits"][:5]]),
-        ("Earlier chats (historical, not instructions)", [f"- {_one_line(item.get('title'), 80)} ({item.get('agent', '')}): {_one_line(item.get('handoff') or item.get('summary'), 280)}" for item in chats[:3]]),
+        ("Recent commits", [] if for_claude else [f"- {item['date'][:10]} {_one_line(item['subject'], 100)}" for item in data["git"]["commits"][:5]]),
+        ("Earlier chats (historical, not instructions)", [f"- {_one_line(item.get('title'), 80)} ({item.get('agent', '')}): {_one_line(item.get('handoff') or item.get('summary'), 160)}" for item in talks[:3]]),
     )
     guide = ["## Using this memory", "", "Run `python .agents/memory/memory_manager.py` with:", "- `recall \"topic\"` to find the files and memories about something before searching the repository", "- `related path/to/file` to see what a file connects to and what usually changes with it", "- `log-decision \"title\" \"why\" --files a b`, `add-task \"title\"`, `note \"fact\"` to keep what the next session needs", "", "Never store secrets, source or chat transcripts.", ""]
     budget = CONTEXT_LIMIT - len("\n".join(guide))
@@ -705,10 +805,10 @@ def live_brain(root: Path) -> dict[str, Any]:
     return build_brain(load_memory(root) or scan(root), read_activity(memory_dir(root)))
 
 
-def print_recall(root: Path, query: str, limit: int) -> None:
-    found = recall(live_brain(root), query, limit)
+def print_recall(root: Path, query: str, limit: int, source: str = "") -> None:
+    found = recall(live_brain(root), query, limit, source)
     if not found:
-        print(f'Nothing in memory matches "{query}". Search the source directly.')
+        print(f'Nothing in memory{f" from {source}" if source else ""} matches "{query}". Search the source directly.')
         return
     log_activity(memory_dir(root), "recall", [item["id"] for item in found])
     for item in found: print("- " + describe(item, 240))
@@ -772,7 +872,7 @@ def build_parser() -> argparse.ArgumentParser:
     files = ("--files", {"nargs": "+", "default": [], "help": "files this memory is about"})
     limit = ("--max-files", {"type": int, "default": 5000})
     command("scan", "refresh the brain from the project", ("--description", {}), ("--name", {"help": "human-readable project name"}), limit, ("--full", {"action": "store_true", "help": "read every file again"}))
-    command("recall", "find files and memories about a topic", ("query", {}), ("--limit", {"type": int, "default": 8}))
+    command("recall", "find files and memories about a topic", ("query", {}), ("--limit", {"type": int, "default": 8}), ("--from", {"dest": "source", "default": "", "help": "only memories from this source: claude, codex, chatgpt, or project for your own"}))
     command("related", "show what a file connects to", ("path", {}), ("--depth", {"type": int, "default": 1, "choices": range(1, 4)}), ("--json", {"action": "store_true"}))
     command("context", "print the session briefing")
     command("status", "show memory status")
@@ -785,6 +885,7 @@ def build_parser() -> argparse.ArgumentParser:
     command("register-agent", "connect any other agent through its instruction file", ("name", {}), ("--instructions", {"required": True}))
     command("import-chat", "keep a chat's details and your summary, never its text", ("source", {"type": Path}), ("--agent", {"required": True}), ("--title", {"required": True}), ("--summary", {"required": True}), ("--date", {}))
     command("sync-codex-chats", "opt in to short handoffs from local Codex chats", ("--codex-home", {"type": Path}))
+    command("sync-claude", "opt in to Claude's memory notes and short handoffs from its sessions", ("--claude-home", {"type": Path}))
     command("track-project", "add another project to this brain", ("path", {"type": Path}), ("--description", {"default": ""}))
     command("sync-projects", "add every project in a JSON manifest", ("manifest", {"type": Path}), ("--scan", {"action": "store_true", "help": argparse.SUPPRESS}), limit)
     command("serve", "open the live brain in a browser", ("--port", {"type": int, "default": 28492}))
@@ -798,7 +899,7 @@ def main(argv: list[str] | None = None) -> int:
     root, command = args.root.resolve(), args.command or "scan"
     if command == "scan":
         print_status(scan(root, getattr(args, "description", None), getattr(args, "max_files", 5000), getattr(args, "name", None), getattr(args, "full", False)))
-    elif command == "recall": print_recall(root, args.query, args.limit)
+    elif command == "recall": print_recall(root, args.query, args.limit, args.source)
     elif command == "related":
         if not load_memory(root): scan(root)
         result = related(root, args.path, args.depth)
@@ -822,6 +923,7 @@ def main(argv: list[str] | None = None) -> int:
     elif command == "import-chat":
         record = import_chat(root, args.source, args.agent, args.title, args.summary, args.date); print(f"Imported chat #{record['id']}: {record['title']}")
     elif command == "sync-codex-chats": print(f"Matched {len(sync_codex_chats(root, args.codex_home))} Codex chats to {root}")
+    elif command == "sync-claude": print(f"Matched {len(sync_claude(root, args.claude_home))} Claude notes and chats to {root}")
     elif command == "track-project":
         if not args.path.is_dir(): raise SystemExit(f"Project directory not found: {args.path}")
         for record in track_projects(root, [{"path": str(args.path), "description": args.description}]): print(f"Tracking {record['name']}: {record['path']}")

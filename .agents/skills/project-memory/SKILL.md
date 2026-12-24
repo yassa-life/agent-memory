@@ -16,6 +16,7 @@ Use this skill to reuse repository structure, file relationships, decisions, tas
 2. **Recall and follow relationships** before exploring broadly:
    ```bash
    python .agents/memory/memory_manager.py recall "topic"
+   python .agents/memory/memory_manager.py recall "topic" --from claude   # or codex, chatgpt, project
    python .agents/memory/memory_manager.py related "path/to/file"
    ```
 3. **Work narrowly**: Inspect the requested file and its relevant neighbors. Memory is a map, not proof that source code is unchanged.

@@ -222,6 +222,8 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertTrue(briefing.stdout.startswith(b"# Project memory"))
         self.assertLess(len(briefing.stdout), 10_000)
         self.assertIn(b"src/billing_invoice.py", hook("prompt", {"prompt": "fix the billing invoice \u2013 now", "session_id": "abc"}).stdout)
+        self.assertEqual(hook("prompt", {"prompt": "fix the billing invoice", "session_id": "abc"}).stdout, b"")  # this chat already has it
+        self.assertEqual(hook("session", {"source": "resume"}).stdout, b"")
         self.assertEqual(hook("prompt", {"prompt": "yes, go ahead"}).stdout, b"")
         self.assertEqual(hook("prompt", {"prompt": "<task-notification> billing invoice finished"}).stdout, b"")
         self.assertEqual(hook("tool", {"tool_name": "Edit", "tool_input": {"file_path": str(self.root / "src" / "main.py")}, "session_id": "abc"}).returncode, 0)
@@ -327,6 +329,38 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertEqual(len([chat for chat in refreshed["chats"] if chat["agent"] == "Codex"]), 1)
         session_file.unlink()  # Codex cleans up old sessions; the memory of them must stay
         self.assertIn("Implemented the parser", memory_manager.scan(self.root)["chats"][0]["handoff"])
+
+    def test_claude_memory_is_imported_and_filtered_by_source(self):
+        memory_manager.scan(self.root)
+        folder = self.root / "claude-home/projects" / "".join(letter if letter.isascii() and letter.isalnum() else "-" for letter in str(self.root.resolve()))
+        self.write(str(folder / "memory/MEMORY.md"), "- [Index](parser-rule.md)\n")
+        self.write(str(folder / "memory/parser-rule.md"), '---\nname: parser-rule\ndescription: "Keep the parser \\"pure\\""\nmetadata:\n  type: feedback\n---\n\nSee main.py. password=hunter2\n')
+
+        def turn(text, **extra): return json.dumps({"type": "assistant", "cwd": str(self.root), "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}, **extra})
+        title = json.dumps({"type": "custom-title", "customTitle": "Parser work"})
+        self.write(str(folder / "one.jsonl"), "\n".join([json.dumps({"type": "user", "cwd": str(self.root), "message": {"content": "private parser prompt"}}), turn("Parser rebuilt."), turn("Helper parser chatter", isSidechain=True), title]) + "\n")
+        self.write(str(folder / "two.jsonl"), turn("Other parser project", cwd=str(self.root.parent)) + "\n")  # its folder name maps to the same slug
+        self.assertEqual(len(memory_manager.sync_claude(self.root, self.root / "claude-home")), 2)
+        memory_manager.add_record(self.root, "decisions", {"title": "Parser stays small", "rationale": "Speed"})
+        transcript = self.root / "gpt.txt"
+        transcript.write_text("x", encoding="utf-8")
+        memory_manager.import_chat(self.root, transcript, "ChatGPT", "Parser ideas", "Compared parser designs")
+
+        stored = json.dumps(memory_manager.load_memory(self.root)["chats"])
+        for private in ("hunter2", "private parser prompt", "Helper parser", "Other parser"): self.assertNotIn(private, stored)
+        network = memory_manager.live_brain(self.root)
+        note = next(item for item in network["neurons"] if item["id"] == "note:claude-memory-parser-rule")
+        self.assertIn('Keep the parser "pure"', note["text"])
+        self.assertIn((note["id"], "src/main.py"), {(item["source"], item["target"]) for item in network["synapses"]})
+        found = {source: {item["id"] for item in brain.recall(network, "parser", 8, source)} for source in ("claude", "ChatGPT", "project", "nobody")}
+        self.assertEqual(found, {"claude": {note["id"], "chat:claude-one"}, "ChatGPT": {"chat:1"}, "project": {"decision:1"}, "nobody": set()})
+
+        data = memory_manager.scan(self.root)
+        self.assertIn("- **parser-rule**: Keep the parser", memory_manager.render_context(data))
+        self.assertNotIn("- **parser-rule**", memory_manager.render_context(data, for_claude=True))
+        (folder / "memory/parser-rule.md").unlink()
+        (folder / "one.jsonl").unlink()
+        self.assertEqual({chat["title"] for chat in memory_manager.scan(self.root)["chats"]}, {"Parser work", "Parser ideas"})  # deleted note goes, old chat stays
 
     def test_tracks_another_project_from_its_memory(self):
         memory_manager.scan(self.root, display_name="Primary")
