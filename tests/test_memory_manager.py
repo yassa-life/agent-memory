@@ -67,10 +67,16 @@ class ProjectMemoryTests(unittest.TestCase):
     def test_ignore_files_and_generated_outputs(self):
         (self.root / "secret.txt").write_text("not indexed", encoding="utf-8")
         (self.root / ".memoryignore").write_text("secret.txt\n", encoding="utf-8")
+        (self.root / "src" / ".uv-cache").mkdir()
+        (self.root / "src" / ".uv-cache" / "package.py").write_text("", encoding="utf-8")
         first = memory_manager.scan(self.root)
         second = memory_manager.scan(self.root)
         paths = {item["path"] for item in second["files"]}
         self.assertNotIn("secret.txt", paths)
+        self.assertNotIn("src/.uv-cache/package.py", paths)
+        real = Path.read_text
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=[PermissionError("busy"), real(self.root / ".agents/memory/memory.json", encoding="utf-8")]):
+            self.assertEqual(memory_manager.load_memory(self.root)["schema_version"], 5)
         self.assertNotIn(".agents/memory/memory.json", paths)
         self.assertEqual(first["summary"]["file_count"], second["summary"]["file_count"])
 

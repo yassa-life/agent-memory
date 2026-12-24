@@ -26,7 +26,7 @@ SCHEMA_VERSION = 5
 HISTORY_LIMIT = 100
 CONTEXT_LIMIT = 9000  # Claude Code replaces hook output over 10,000 characters with a file path
 LOCK_STALE_SECONDS = 120
-DEFAULT_IGNORES = {".git", ".hg", ".svn", ".idea", ".vscode", ".venv", "venv", "node_modules", "dist", "build", "coverage", "__pycache__", ".pytest_cache", ".mypy_cache", ".next", ".nuxt", "target", "vendor"}
+DEFAULT_IGNORES = {".git", ".hg", ".svn", ".idea", ".vscode", ".venv", "venv", "node_modules", "dist", "build", "coverage", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".uv-cache", ".tox", ".gradle", ".turbo", ".parcel-cache", "site-packages", ".next", ".nuxt", "target", "vendor"}
 COMPILED = (".dll", ".exe", ".pdb", ".so", ".dylib", ".a", ".lib", ".o", ".obj", ".class", ".jar", ".pyc", ".pyo", ".pyd", ".nupkg", ".cache", ".wasm")
 GENERATED_FILES = {f".agents/memory/{name}" for name in ("memory.json", "memory.json.bak", "context.md", "visualizer.html", "activity.jsonl", "memory.lock")}
 STACK_MARKERS = {"package.json": "Node.js / JavaScript", "pyproject.toml": "Python", "requirements.txt": "Python", "pom.xml": "Java / Maven", "build.gradle": "Java / Gradle", "build.gradle.kts": "Kotlin / Gradle", "Cargo.toml": "Rust", "go.mod": "Go", "composer.json": "PHP", "Gemfile": "Ruby", "pubspec.yaml": "Dart / Flutter", "*.sln": ".NET", "*.csproj": ".NET"}
@@ -77,11 +77,16 @@ def memory_paths(root: Path) -> tuple[Path, Path, Path]:
 def load_memory(root: Path) -> dict[str, Any]:
     store, _, _ = memory_paths(root)
     if not store.exists(): return {}
-    try:
-        data = json.loads(store.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise SystemExit(f"Cannot read {store}: {exc}") from exc
-    return data if isinstance(data, dict) else {}
+    for attempt in range(6):
+        try:
+            data = json.loads(store.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except PermissionError as exc:  # Windows refuses for a moment while the store is being replaced
+            if attempt == 5: raise SystemExit(f"Cannot read {store}: {exc}") from exc
+            time.sleep(0.05)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"Cannot read {store}: {exc}") from exc
+    return {}
 
 
 def atomic_write(path: Path, content: str) -> None:

@@ -698,7 +698,8 @@ function state(text) {
   $('status').className = 'status' + (live ? ' live' : ''); $('status').replaceChildren(h('i'), ...parts);
 }
 async function refresh() {
-  const next = await (await fetch('/api/brain')).json(); homeData = next; projects = next.projects; version = next.version;
+  const answer = await fetch('/api/brain'); if (!answer.ok) throw new Error('The brain could not be read');
+  const next = await answer.json(); homeData = next; projects = next.projects; version = next.version;
   if (brain.id) return;
   const scroll = $('body').scrollTop, editing = $('body').contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName), at = view.show, chosen = selected;
   load(next.brain, true); fillProjects();
