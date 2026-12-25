@@ -18,6 +18,7 @@ Open `http://localhost:28492`. Folders are lobes of the cortex and memories sit 
 
 - Drag, or use the arrow keys, to turn it. Scroll to zoom.
 - Click a neuron to fire it and see its connections, commits and memories.
+- Press Dark or Light to change the theme. It follows your system until you do.
 - Type in the recall box (`/`) to see what the agent would recall.
 - Drag the timeline, or press Replay, to watch the project's history light up.
 - Add notes, decisions and tasks, and finish tasks, from the panel.
