@@ -142,7 +142,7 @@ def build_brain(data: dict[str, Any], activity: list[dict[str, Any]] | None = No
     heat = _heat(data, activity, now)
     neurons: list[dict[str, Any]] = [{
         "id": item["path"], "kind": "file", "label": item["name"], "lobe": lobes[item["path"]], "heat": heat.get(item["path"], 0),
-        "language": item.get("language", ""), "size": item.get("size_bytes", 0), "symbols": item.get("symbols", []), "modified": item.get("modified", ""),
+        "language": item.get("language", ""), "size": item.get("size_bytes", 0), "symbols": item.get("symbols", []), "lines": item.get("lines", []), "modified": item.get("modified", ""),
     } for item in files]
     memories = [("decision", item, item.get("title", ""), item.get("rationale", "")) for item in data.get("decisions", [])]
     memories += [("task", item, item.get("title", ""), item.get("category", "")) for item in data.get("tasks", [])]
@@ -202,20 +202,25 @@ def recall(brain: dict[str, Any], query: str, limit: int = 8, source: str = "") 
 
     direct: Counter[int] = Counter()
     matched: dict[int, list[str]] = {}
+    terms: dict[int, set[str]] = {}
     named: set[int] = set()
     words = list(dict.fromkeys(tokens(query)))
     for word in words:
         found: dict[int, float] = {}
         titled: set[int] = set()
+        near: list[str] = []
         for term, places in index.items():
             if term == word: closeness = 1.0
             elif min(len(term), len(word)) >= 4 and (term.startswith(word) or word.startswith(term)): closeness = 0.7
             else: continue
+            near.append(term)
             for position, weight in places.items():
                 found[position] = max(found.get(position, 0), weight * closeness)
                 if term == word and weight == 3.0: titled.add(position)
         if not found or (len(neurons) > 12 and len(found) > len(neurons) * 0.4): continue  # too common to mean anything
         if len(titled) <= 3: named |= titled  # a distinctive name is enough on its own
+        for term in near:
+            for position in index[term]: terms.setdefault(position, set()).add(term)
         rarity = math.log(1 + len(neurons) / len(found))
         for position, weight in found.items():
             direct[position] += weight * rarity
@@ -240,7 +245,7 @@ def recall(brain: dict[str, Any], query: str, limit: int = 8, source: str = "") 
         wave = dict(spread)
     ranked = sorted((position for position in total if from_source(neurons[position], source)), key=lambda position: (-total[position] * (1 + 0.3 * neurons[position]["heat"]), neurons[position]["id"]))
     return [{
-        **neurons[position], "score": round(total[position], 2), "matched": matched.get(position, []), "via": via.get(position, ""),
+        **neurons[position], "score": round(total[position], 2), "matched": matched.get(position, []), "terms": sorted(terms.get(position, ())), "via": via.get(position, ""),
         "sure": len(matched.get(position, [])) >= max(1 if position in named else 2, len(words) * 0.15),
     } for position in ranked[:limit]]
 
@@ -248,9 +253,15 @@ def recall(brain: dict[str, Any], query: str, limit: int = 8, source: str = "") 
 def describe(item: dict[str, Any], width: int = 160) -> str:
     """One compact line per neuron, written for an agent's context window."""
     if item["kind"] == "file":
-        wanted = item.get("matched", [])
-        symbols = sorted(item.get("symbols", []), key=lambda name: not any(word in name.lower() for word in wanted))
-        line = f"`{item['id']}`" + (f": {', '.join(symbols[:6])}" if symbols else "")
+        symbols = list(zip(item.get("symbols", []), item.get("lines", [])))
+        if "terms" in item:  # recalled: name only what matched, best first
+            hits = {name: len(set(tokens(name)) & set(item["terms"])) for name, _ in symbols}
+            symbols = sorted((symbol for symbol in symbols if hits[symbol[0]]), key=lambda symbol: -hits[symbol[0]])
+        line = f"`{item['id']}`"
+        for count, (name, lines) in enumerate(symbols[:6]):
+            more = f"{', ' if count else ': '}{name} ({lines})"
+            if len(line + more) > width: break  # half a line range would mislead
+            line += more
     else:
         status = f" [{item['status']}]" if item.get("status") else ""
         body = re.sub(r"\s+", " ", f"{item['label']}: {item['text']}" if item.get("text") else item["label"])

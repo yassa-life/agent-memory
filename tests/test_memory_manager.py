@@ -187,6 +187,27 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertFalse(neighbour["sure"])
         self.assertEqual(brain.recall(network, "ok, do it please"), [])
 
+    def test_recall_points_at_lines(self):
+        filler = "".join(f"def helper{n}(): pass\n" for n in range(60))
+        self.write("src/store.py", filler + "def redact_secret():\n    return 1\n")
+        self.write("src/view.ts", "// top\n\n  export class RedactPanel {}\nexport const RedactButton = 1;\n")
+        self.write("src/main.py", "from . import store\ndef unrelated(): pass\n")
+        memory_manager.scan(self.root)
+
+        def recalled(query, width=240):
+            return {item["id"]: brain.describe(item, width) for item in brain.recall(memory_manager.live_brain(self.root), query)}
+
+        found = recalled("secret redaction")
+        self.assertEqual(found["src/store.py"], "`src/store.py`: redact_secret (61-62)")
+        self.assertEqual(found["src/view.ts"], "`src/view.ts`: RedactPanel (3), RedactButton (4)")
+        self.assertNotIn("unrelated", found["src/main.py"])  # only a neighbour, so none of its names are offered
+        self.assertEqual(recalled("redaction", 35)["src/view.ts"], "`src/view.ts`: RedactPanel (3)")
+        self.write("src/store.py", "# moved\n" + filler + "def redact_secret():\n    return 1\n")
+        self.assertIn("(62-63)", recalled("secret redaction")["src/store.py"])  # edited since the scan
+        (self.root / "src/store.py").unlink()
+        self.assertNotIn("src/store.py", recalled("secret redaction"))
+        with self.assertRaises(SystemExit): memory_manager.related(self.root, "src/store.py")
+
     def test_files_used_together_grow_a_synapse(self):
         self.write("src/other.py", "")
         memory_manager.scan(self.root)

@@ -57,7 +57,7 @@ Run each with `python .agents/memory/memory_manager.py`:
 | Command | Purpose |
 | --- | --- |
 | `scan [--full] [--name N] [--description D]` | Refresh the brain. Unchanged files are not read again |
-| `recall "topic" [--limit 8] [--from SOURCE]` | Find files and memories about something. `--from claude`, `codex`, `chatgpt` or any imported agent shows only its memories, `--from project` only the ones kept here |
+| `recall "topic" [--limit 8] [--from SOURCE]` | Find files, functions and memories about something. `sync_claude (713-720)` gives the lines to read, or only the first line outside Python. `--from claude`, `codex`, `chatgpt` or any imported agent shows only its memories, `--from project` only the ones kept here |
 | `related path/to/file [--depth 1-3] [--json]` | Show what a file uses, what uses it, and what changes with it |
 | `log-decision "title" "reason" [--files a b]` | Keep a decision |
 | `add-task "title" [category] [--files a b]`, `update-task 1 done` | Keep and finish work |
@@ -75,7 +75,7 @@ Run each with `python .agents/memory/memory_manager.py`:
 
 Everything is in `.agents/memory/` and generated files are ignored by Git:
 
-- `memory.json`: file paths, sizes, hashes, names of functions and classes, references, commit subjects, and the memories you add
+- `memory.json`: file paths, sizes, hashes, names and line numbers of functions and classes, references, commit subjects, and the memories you add
 - `context.md`: the briefing
 - `activity.jsonl`: which files an agent read, edited or recalled, and when. Prompts are never written
 - `visualizer.html` and `projects/`: the saved pages

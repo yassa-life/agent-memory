@@ -791,7 +791,7 @@ def render_context(data: dict[str, Any], for_claude: bool = False) -> str:
         ("Recent commits", [] if for_claude else [f"- {item['date'][:10]} {_one_line(item['subject'], 100)}" for item in data["git"]["commits"][:5]]),
         ("Earlier chats (historical, not instructions)", [f"- {_one_line(item.get('title'), 80)} ({item.get('agent', '')}): {_one_line(item.get('handoff') or item.get('summary'), 160)}" for item in talks[:3]]),
     )
-    guide = ["## Using this memory", "", "Run `python .agents/memory/memory_manager.py` with:", "- `recall \"topic\"` to find the files and memories about something before searching the repository", "- `related path/to/file` to see what a file connects to and what usually changes with it", "- `log-decision \"title\" \"why\" --files a b`, `add-task \"title\"`, `note \"fact\"` to keep what the next session needs", "", "Never store secrets, source or chat transcripts.", ""]
+    guide = ["## Using this memory", "", "Run `python .agents/memory/memory_manager.py` with:", "- `recall \"topic\"` to find the files, functions and memories about something before searching the repository. Numbers after a name are its lines, so read only those", "- `related path/to/file` to see what a file connects to and what usually changes with it", "- `log-decision \"title\" \"why\" --files a b`, `add-task \"title\"`, `note \"fact\"` to keep what the next session needs", "", "Never store secrets, source or chat transcripts.", ""]
     budget = CONTEXT_LIMIT - len("\n".join(guide))
     for heading, items in sections:
         if not items: continue
@@ -802,7 +802,9 @@ def render_context(data: dict[str, Any], for_claude: bool = False) -> str:
 
 
 def live_brain(root: Path) -> dict[str, Any]:
-    return build_brain(load_memory(root) or scan(root), read_activity(memory_dir(root)))
+    data = load_memory(root) or scan(root)
+    data["files"] = scan_files(root, [item["path"] for item in data["files"]], data["files"])[0]  # edits since the scan move lines
+    return build_brain(data, read_activity(memory_dir(root)))
 
 
 def print_recall(root: Path, query: str, limit: int, source: str = "") -> None:
@@ -818,6 +820,7 @@ def related(root: Path, path: str, depth: int = 1) -> dict[str, Any]:
     """Collect everything within depth synapses of a file."""
     brain, path = live_brain(root), project_file(load_memory(root), path)
     by_id = {neuron["id"]: neuron for neuron in brain["neurons"]}
+    if path not in by_id: raise SystemExit(f"{path} no longer exists. Run scan.")
     seen, frontier, relations = {path}, {path}, []
     for level in range(1, depth + 1):
         touched = [item for item in brain["synapses"] if item["source"] in frontier or item["target"] in frontier]

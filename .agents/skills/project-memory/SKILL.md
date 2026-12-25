@@ -19,7 +19,7 @@ Use this skill to reuse repository structure, file relationships, decisions, tas
    python .agents/memory/memory_manager.py recall "topic" --from claude   # or codex, chatgpt, project
    python .agents/memory/memory_manager.py related "path/to/file"
    ```
-3. **Work narrowly**: Inspect the requested file and its relevant neighbors. Memory is a map, not proof that source code is unchanged.
+3. **Work narrowly**: Numbers after a recalled name are its lines, so read those instead of the whole file. Inspect the requested file and its relevant neighbors. Memory is a map, not proof that source code is unchanged.
 4. **Refresh after meaningful changes** with the scan command above.
 5. **Log durable architectural decisions**:
    ```bash

@@ -1,7 +1,7 @@
 """Index project files and resolve how they reference each other.
 
 File contents are read to find symbol names and references, then discarded. Only
-paths, sizes, hashes, symbol names and references reach the memory store.
+paths, sizes, hashes, symbol names with their lines, and references reach the memory store.
 """
 
 from __future__ import annotations
@@ -64,23 +64,23 @@ SYMBOLS = re.compile(
 MAX_READ_BYTES = 1_000_000
 FULL_HASH_BYTES = 2_000_000
 OPAQUE_READ_BYTES = 64_000
-MAX_SYMBOLS = 40
+MAX_SYMBOLS = 500
 MAX_REFERENCES = 400
 
 
-def _extract_python(text: str) -> tuple[list[str], list[tuple[str, str]]] | None:
+def _extract_python(text: str) -> tuple[dict[str, str], list[tuple[str, str]]] | None:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
-    symbols: list[str] = []
+    symbols: dict[str, str] = {}
     references: list[tuple[str, str]] = []
     for node in ast.walk(tree):  # breadth first, so top-level names come first
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if not node.name.startswith("__"):
-                symbols.append(node.name)
+                symbols.setdefault(node.name, f"{node.lineno}-{node.end_lineno}")
         elif isinstance(node, ast.Import):
             references += [("import", alias.name.replace(".", "/")) for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
@@ -90,15 +90,26 @@ def _extract_python(text: str) -> tuple[list[str], list[tuple[str, str]]] | None
     return symbols, references
 
 
-def extract(text: str, extension: str) -> tuple[list[str], list[list[str]]]:
-    """Return the names a file defines and the raw references it makes."""
+def _match_symbols(text: str) -> dict[str, str]:
+    """Without a parser only the first line of a definition is known."""
+    symbols: dict[str, str] = {}
+    line, position = 1, 0
+    for match in SYMBOLS.finditer(text):
+        start = match.start(match.lastindex)
+        line, position = line + text.count("\n", position, start), start
+        symbols.setdefault(match[match.lastindex], str(line))
+    return symbols
+
+
+def extract(text: str, extension: str) -> tuple[dict[str, str], list[list[str]]]:
+    """Return the names a file defines with their lines, and the raw references it makes."""
     family = FAMILIES.get(extension)
     parsed = _extract_python(text) if family == "python" else None
     if parsed:
         symbols, references = parsed
     else:
         code = extension in LANGUAGES and family not in {"markup", "css", "markdown"} and extension not in {".json", ".yaml", ".yml", ".toml"}
-        symbols = [first or second for first, second in SYMBOLS.findall(text)] if code else []
+        symbols = _match_symbols(text) if code else {}
         references = [(kind, match) for kind, pattern in REFERENCES.get(family or "", []) for match in pattern.findall(text)]
         if family in {"python", "java"}:
             references = [(kind, ref.replace(".", "/")) for kind, ref in references]
@@ -106,7 +117,7 @@ def extract(text: str, extension: str) -> tuple[list[str], list[list[str]]]:
             references = [(kind, ref) for kind, ref in references if "/" in ref]
     references += [("path", match) for match in QUOTED_PATH.findall(text)]
     local = [ref for ref in dict.fromkeys(references) if not re.match(r"(?:[a-z][a-z0-9+.-]*:|//|#)", ref[1], re.I)]
-    return list(dict.fromkeys(symbols))[:MAX_SYMBOLS], [list(ref) for ref in local[:MAX_REFERENCES]]
+    return dict(list(symbols.items())[:MAX_SYMBOLS]), [list(ref) for ref in local[:MAX_REFERENCES]]
 
 
 def _read(path: Path, size: int, modified_ns: int) -> tuple[str, bytes | None]:
@@ -126,7 +137,7 @@ def _read(path: Path, size: int, modified_ns: int) -> tuple[str, bytes | None]:
 
 def scan_files(root: Path, paths: Iterable[str], previous: Iterable[dict[str, Any]] = (), full: bool = False) -> tuple[list[dict[str, Any]], int]:
     """Index paths, reusing every record whose size and modification time match."""
-    cache = {} if full else {item.get("path"): item for item in previous if isinstance(item, dict) and "refs" in item}
+    cache = {} if full else {item.get("path"): item for item in previous if isinstance(item, dict) and "refs" in item and "lines" in item}
     files: list[dict[str, Any]] = []
     reused = 0
     for relative in paths:
@@ -142,14 +153,14 @@ def scan_files(root: Path, paths: Iterable[str], previous: Iterable[dict[str, An
             signature, content = _read(path, stat.st_size, stat.st_mtime_ns)
         except OSError:
             continue
-        symbols, refs = extract(content.decode("utf-8", "ignore"), extension) if content and extension in LANGUAGES else ([], [])
+        symbols, refs = extract(content.decode("utf-8", "ignore"), extension) if content and extension in LANGUAGES else ({}, [])
         files.append({
             "path": relative, "name": path.name, "extension": extension,
             "language": LANGUAGES.get(extension, extension.lstrip(".").upper() or "File"),
             "module": relative.split("/", 1)[0] if "/" in relative else "root",
             "size_bytes": stat.st_size,
             "modified": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(timespec="seconds"),
-            "modified_ns": stat.st_mtime_ns, "signature": signature, "symbols": symbols, "refs": refs,
+            "modified_ns": stat.st_mtime_ns, "signature": signature, "symbols": list(symbols), "lines": list(symbols.values()), "refs": refs,
         })
     return files, reused
 
