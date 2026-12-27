@@ -393,6 +393,7 @@ class ProjectMemoryTests(unittest.TestCase):
             self.assertEqual((record["name"], record["file_count"]), ("Other project", 1))
             self.assertIn("app.py", (self.root / ".agents/memory/projects" / f"{record['id']}.js").read_text(encoding="utf-8"))
             self.assertEqual({item["name"] for item in memory_manager.scan(self.root)["projects"]}, {"Primary", "Other project"})
+            self.assertEqual([item["path"] for item in memory_manager.load_memory(self.root)["files"] if "projects/" in item["path"]], [])
 
     def test_syncs_and_deduplicates_project_manifest(self):
         memory_manager.scan(self.root)
